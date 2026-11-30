@@ -26,11 +26,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install ruff mypy
-          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || true; fi
+          if [ -f pyproject.toml ]; then pip install -e ".[dev]"; fi
 
       - name: Run Ruff format & lint checks
         run: |
-          if find . -maxdepth 3 -name "*.py" | grep -q .; then
+          if find . -not -path './.git/*' -name "*.py" | grep -q .; then
             ruff format --check .
             ruff check .
           else
@@ -95,7 +95,7 @@ jobs:
           forbidden_patterns = [
               (re.compile(r"\bprint\s*\("), "Use structured JSON logging instead of print()"),
               (re.compile(r"follow_redirects\s*=\s*True"), "SSRF invariant violation: follow_redirects must be False"),
-              (re.compile(r"logger\.\w+\(.*?(hmac_secret|webhook_secret|signing_secret|redis_password|Authorization)", re.IGNORECASE),
+              (re.compile(r"logger\.\w+\(.*?(hmac_secret|webhook_secret|signing_secret(?!_ref)|redis_password|Authorization)", re.IGNORECASE),
                "Potential unredacted secret/auth header in log call"),
           ]
 
@@ -105,6 +105,14 @@ jobs:
                   for pattern, msg in forbidden_patterns:
                       if pattern.search(line):
                           errors.append(f"{path}:{lineno}: {msg}")
+              # Also catch multi-line logger.*(...) calls containing forbidden secret identifiers
+              for match in re.finditer(r"logger\.\w+\([^)]*\)", text, re.DOTALL):
+                  snippet = match.group(0)
+                  if re.search(r"(hmac_secret|webhook_secret|signing_secret(?!_ref)|redis_password|Authorization)", snippet, re.IGNORECASE):
+                      lineno = text[:match.start()].count("\n") + 1
+                      entry = f"{path}:{lineno}: Potential unredacted secret/auth header in multi-line log call"
+                      if entry not in errors:
+                          errors.append(entry)
 
           if errors:
               print("\n".join(errors))
@@ -140,9 +148,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
-          if echo "$CHANGED" | grep -qE '^(api/|cmd/|internal/transport/|internal/dlq/|internal/telemetry/)'; then
+          if echo "$CHANGED" | grep -qE '^(api/|cmd/|internal/)'; then
             if ! echo "$CHANGED" | grep -qE '^(\.ai/doc-api\.md|api/openapi/openapi\.yaml)$'; then
-              echo "::error::Code touching api/, cmd/, or transport/dlq/telemetry was modified without updating .ai/doc-api.md or api/openapi/openapi.yaml."
+              echo "::error::Code touching api/, cmd/, or internal/ was modified without updating .ai/doc-api.md or api/openapi/openapi.yaml."
               exit 1
             fi
           fi
@@ -174,7 +182,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pytest pytest-asyncio pytest-cov
-          if [ -f pyproject.toml ]; then pip install -e ".[dev,test]" || true; fi
+          if [ -f pyproject.toml ]; then pip install -e ".[dev,test]"; fi
 
       - name: Run Unit & Security SSRF Tests
         run: |
