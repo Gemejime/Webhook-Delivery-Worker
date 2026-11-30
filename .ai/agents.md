@@ -15,7 +15,7 @@ The `rag-webhook-delivery-worker` operates in an isolated egress DMZ as the outb
 2. **Pre-Flight DNS Resolution & Socket-Level IP Pinning**:
    - Resolves target hostnames once via `aiodns` (both `A` and `AAAA` records).
    - Validates every returned IP against RFC 1918, loopback, link-local (`169.254.0.0/16`), multicast, CGNAT (`100.64.0.0/10`), and IPv4-mapped IPv6 (`::ffff:...`) ranges.
-   - Dials the pre-validated IP directly using a custom `httpcore.AsyncHTTPTransport` socket factory while preserving TLS SNI and the `Host` header.
+   - Dials the pre-validated IP directly using `httpx.AsyncHTTPTransport` backed by a custom `httpcore.AsyncConnectionPool` and `httpcore.AsyncNetworkBackend` (`connect_tcp`) while preserving TLS SNI and the `Host` header.
 3. **HMAC-SHA256 Signing & Response Bomb Mitigation**:
    - Injects deterministic `X-Signature-256`, `X-Timestamp`, and `X-Delivery-ID` headers (`P99 <= 0.5 ms`).
    - Enforces `follow_redirects=False` (`3xx` treated as terminal SSRF trap).

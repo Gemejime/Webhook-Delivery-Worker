@@ -31,7 +31,7 @@
 ## Host, Network & Container Hardening (Defense-in-Depth)
 
 1. **AWS IMDSv2 Hardening (ADR-005)**:
-   - EC2/EKS worker nodes in the Egress DMZ node pool MUST enforce `HttpTokens=required` and `HttpPutResponseHopLimit=1`, ensuring packets targeting `169.254.169.254` drop at the hypervisor boundary even if application-level filters were bypassed.
+   - EC2/EKS worker nodes in the Egress DMZ node pool MUST enforce `HttpTokens=required` and `HttpPutResponseHopLimit=1` as defense-in-depth for IMDSv2 token responses. Because `HttpPutResponseHopLimit=1` does not itself drop metadata requests at the hypervisor boundary, explicit egress filtering blocking `169.254.169.254` (e.g., Kubernetes `NetworkPolicy` / host firewall) remains necessary.
 2. **Kubernetes NetworkPolicy (`deployments/helm/templates/networkpolicy.yaml`)**:
    - **Ingress**: `Deny All` (except internal Prometheus scrape / kubelet probes on `:8080`).
    - **Egress**: Deny all pod-to-pod traffic and block all internal VPC CIDRs (`RFC 1918`: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and `169.254.0.0/16` at the network interface layer. Permit egress solely to Redis 7.2, `rag-telemetry-audit-daemon`, cluster DNS (`:53`), and public internet via designated NAT Gateways.

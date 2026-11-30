@@ -3,9 +3,9 @@
 ## Development Approach
 
 Build this microservice incrementally following a spec-driven workflow:
-- The specification documents in `tasks/` and context files in [`.ai/`](.) define system invariants, data structures, and operational boundaries.
-- Adhere strictly to the 5-layer backend architecture documented in [`.ai/architecture.md`](architecture.md) aligned with `tasks/Production Grade Backend Concepts.pdf`.
-- Implement against `tasks/RAG Webhook Delivery Worker Plan.pdf` without inferring undocumented dependencies or deviating from architectural decision records (ADR-001 through ADR-005).
+- The version-controlled specification and context files in [`.ai/`](.) define system invariants, data structures, and operational boundaries (local planning PDFs in `tasks/` are gitignored and distilled into `.ai/`).
+- Adhere strictly to the 5-layer backend architecture documented in [`.ai/architecture.md`](architecture.md) and the system boundaries in [`.ai/project-overview.md`](project-overview.md).
+- Implement against [`.ai/doc-api.md`](doc-api.md), [`.ai/code-standards.md`](code-standards.md), [`.ai/security.md`](security.md), and [`.ai/progress-tracker.md`](progress-tracker.md) without inferring undocumented dependencies or deviating from architectural decision records (ADR-001 through ADR-005).
 
 ---
 
@@ -22,7 +22,7 @@ Build this microservice incrementally following a spec-driven workflow:
 
 1. **Continuous Doc API & OpenAPI Maintenance**: [`.ai/doc-api.md`](doc-api.md) and `api/openapi/openapi.yaml` MUST be updated on **every code change or addition**, regardless of how small the modification is, whenever any endpoint, Pydantic schema, Redis Stream/ZSET contract, outbound header, or metric changes.
 2. **Secured Logging**: All logs emitted by `rag-webhook-delivery-worker` must be structured JSON. Strictly redact `Authorization` headers, HMAC signing secrets, Redis credentials, internal DSNs, and tenant PII/PHI before emission. Never use `print()`.
-3. **Socket-Level SSRF & Redirect Prevention**: Always resolve via `aiodns`, validate all A/AAAA records against forbidden CIDRs, dial the pinned IP via `httpcore.AsyncHTTPTransport`, and set `follow_redirects=False`.
+3. **Socket-Level SSRF & Redirect Prevention**: Always resolve via `aiodns`, validate all A/AAAA records against forbidden CIDRs, dial the pinned IP via `httpx.AsyncHTTPTransport` backed by `httpcore.AsyncConnectionPool` and a custom `httpcore.AsyncNetworkBackend`, and set `follow_redirects=False`.
 4. **64 KB Response Bomb Guard**: Always read responses via `response_guard.py` and sever the TCP socket immediately if `bytes_read > 65536`.
 5. **Non-Blocking ZSET Retries**: Immediately `XACK` `webhook:delivery:stream` when rescheduling to `webhook:retry:zset` or routing to `webhook:delivery:dlq`.
 6. **Git Commit Standards**:

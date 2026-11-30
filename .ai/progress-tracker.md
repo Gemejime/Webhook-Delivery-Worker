@@ -16,7 +16,7 @@ This roadmap tracks the implementation milestones detailed in `tasks/RAG Webhook
 
 ## 2. Architecture Decision Records (ADRs)
 
-- **ADR-001: Socket-Level IP Pinning over Simple Name Resolution**: Mandates replacing hostname connection targets with pre-validated IP sockets inside `httpcore.AsyncHTTPTransport` to completely neutralize DNS rebinding (TOCTOU) attacks.
+- **ADR-001: Socket-Level IP Pinning over Simple Name Resolution**: Mandates replacing hostname connection targets with pre-validated IP sockets inside `httpx.AsyncHTTPTransport` backed by `httpcore.AsyncConnectionPool` and a custom `httpcore.AsyncNetworkBackend` to completely neutralize DNS rebinding (TOCTOU) attacks.
 - **ADR-002: Bounded Streaming Response Readers**: Mandates a hard 64 KB cap on downstream HTTP response consumption, preventing memory exhaustion attacks caused by response bombs or infinite chunked streams.
 - **ADR-003: Redis ZSET Delayed Retry Architecture**: Mandates routing retry tasks into a Redis Sorted Set (`webhook:retry:zset`) indexed by Unix epoch retry timestamps, preventing consumer group PEL bloat and eliminating in-memory sleep pauses.
 - **ADR-004: Local Tenant Token Bulkheads over Distributed Locks**: Replaces high-overhead distributed network semaphores with in-memory worker token buckets to eliminate round-trip latency overhead.

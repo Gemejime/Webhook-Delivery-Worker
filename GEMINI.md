@@ -29,7 +29,7 @@ Before planning, writing, or modifying any code, read and follow the instruction
    - All logs must be structured JSON (`structlog` / JSON `logging`) with correlation metadata (`trace_id`, `delivery_id`, `tenant_id`, `attempt`, `status_code`, `duration_ms`).
    - Strictly redact `Authorization` headers, HMAC signing secrets, `signing_secret_ref` resolved values, Redis credentials, internal DSNs/paths, and tenant PII/PHI. Never use `print()`.
 3. **Socket-Level SSRF & Redirect Defenses**:
-   - Resolve hostnames once via `aiodns`, validate every A/AAAA record against blocked CIDRs (RFC 1918, loopback, link-local, multicast, CGNAT, IPv4-mapped IPv6), and dial the pinned IP directly via `httpcore.AsyncHTTPTransport` while preserving TLS SNI and `Host`.
+   - Resolve hostnames once via `aiodns`, validate every A/AAAA record against blocked CIDRs (RFC 1918, loopback, link-local, multicast, CGNAT, IPv4-mapped IPv6), and dial the pinned IP directly via `httpx.AsyncHTTPTransport` backed by `httpcore.AsyncConnectionPool` and a custom `httpcore.AsyncNetworkBackend` while preserving TLS SNI and `Host`.
    - Always enforce `follow_redirects=False` and route `3xx` responses to `webhook:delivery:dlq`.
 4. **64 KB Response Bomb Guard & Non-Blocking Retries**:
    - Enforce a hard `64 KB` (`65,536 bytes`) streaming response cap in `response_guard.py` with immediate TCP socket disconnect on violation.
