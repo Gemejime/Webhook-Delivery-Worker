@@ -11,7 +11,7 @@ Build this microservice incrementally following a spec-driven workflow:
 
 ## Human-in-the-Loop Rules
 
-- **Plan First**: Propose an implementation plan before making substantial code changes, and await confirmation when requirements are ambiguous.
+- **Plan First**: Write the implementation plan in the `prompt/` directory (e.g., `prompt/<feature-or-phase>.md`) before making substantial code changes, and await confirmation when requirements are ambiguous.
 - **Ambiguity Escalation**: Calibrated defaults are documented in [`.ai/code-standards.md`](code-standards.md) and [`.ai/doc-api.md`](doc-api.md) (`webhook:delivery:stream` / `rag-webhook-delivery-workers`, `B=1.0s`, `M=60.0s`, `TENANT_BUCKET_CAPACITY=50`, `TENANT_BUCKET_REFILL_RATE=25.0`, KEDA `3..24` replicas at pending lag `100`). If a task introduces new environment-specific thresholds or overrides not covered there, prompt for clarification before proceeding.
 - **Destructive Action Guards**: Always request human confirmation before running destructive operations, breaking published Pydantic/OpenAPI schemas, or removing production Helm/NetworkPolicy manifests.
 - **Demonstrate & Verify**: Provide clear verification steps, unit/security/integration test output, and linting/typecheck results after completing any unit.

@@ -52,7 +52,7 @@ For every implementation request:
 
 1. **Read Specifications**: Review relevant context files in `.ai/`.
 2. **Inspect Existing Code**: Check `cmd/`, `api/`, `internal/`, `deployments/`, and `test/`.
-3. **Plan First**: Propose a concise implementation plan detailing goals, files to modify, SSRF/security invariants, and verification steps.
+3. **Plan First**: Write a concise implementation plan in the `prompt/` directory (e.g., `prompt/<feature-or-phase>.md`) detailing goals, files to modify, SSRF/security invariants, and verification steps before writing code.
 4. **Implement with Precision**:
    - Write clean, non-blocking Python 3.12+ (`uvloop`) code with strict Pydantic v2 validation and type annotations.
    - Run `ruff format --check .`, `ruff check .`, `mypy --strict`, and `bandit`.
