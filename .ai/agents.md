@@ -22,8 +22,8 @@ The `rag-webhook-delivery-worker` operates in an isolated egress DMZ as the outb
    - Streams downstream response bodies through `response_guard.py`, forcibly severing the TCP socket if `bytes_read > 64 KB`.
 4. **Non-Blocking ZSET Delayed Retries & DLQ Routing**:
    - `2xx`: Immediately `XACK`s stream message and emits telemetry.
-   - Retryable (`408`, `429`, `5xx`, timeout): Computes exponential backoff with full jitter (`[0, min(M, B * 2^attempt)]`), enqueues to `webhook:retry:zset` (`score = epoch_now + backoff_delay`), and immediately `XACK`s the primary stream message. A companion `delayed_poller` moves due items back via `ZREVRANGEBYSCORE`.
-   - Fatal (`3xx`, terminal `4xx`, SSRF violation, `max_retries = 5` exhausted): Publishes to `webhook:delivery:dlq`, `XACK`s, and sends an audit receipt to `rag-telemetry-audit-daemon`.
+   - Retryable (`408`, `429`, `5xx`, timeout): Increments `attempt += 1` (`1 <= attempt <= max_retries`), computes exponential backoff with full jitter (`[0, min(M, B * 2^attempt)]`, defaults `B=1.0s`, `M=60.0s`), enqueues to `webhook:retry:zset` (`score = epoch_now + backoff_delay`), and immediately `XACK`s the primary stream message. A companion `delayed_poller` moves due items back atomically via Lua `ZRANGEBYSCORE` (`-inf..epoch_now`) + `ZREM`.
+   - Fatal (`3xx`, terminal `4xx`, SSRF violation, `max_retries = 5` exhausted): Publishes to `webhook:delivery:dlq`, `XACK`s, and emits an audit receipt to `webhook:audit:stream` for `rag-telemetry-audit-daemon`.
 
 ---
 

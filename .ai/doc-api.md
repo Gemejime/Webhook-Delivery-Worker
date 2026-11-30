@@ -38,13 +38,13 @@ Inbound task consumed from `webhook:delivery:stream` (produced by `rag-notificat
 - `target_url` (`AnyHttpUrl`): Destination HTTPS/HTTP webhook URL (resolved and IP-pinned pre-flight).
 - `event_type` (`str`): RAG pipeline milestone event name.
 - `payload` (`dict[str, Any]`): JSON webhook body serialized deterministically for HMAC-SHA256 signing.
-- `signing_secret_ref` (`str`): Reference/key to resolve the tenant HMAC secret *(never logged)*.
-- `attempt` (`int`, default `0`, `0 <= attempt <= max_retries`): Current delivery attempt counter.
+- `signing_secret_ref` (`str`): Reference/key to resolve the tenant HMAC secret from local mounted/cached secret store (`settings.py` / Redis-backed secret cache, never via pod-to-pod HTTP to `rag-kb-catalog-service`, and *never logged*).
+- `attempt` (`int`, default `0`, `0 <= attempt <= max_retries`): Current delivery attempt counter (`0` on initial delivery; incremented to `1..max_retries` before each retry enqueue).
 - `max_retries` (`int`, default `5`): Maximum retry attempts before DLQ routing.
 - `trace_id` (`str`): OpenTelemetry correlation trace ID.
 
 ### `api/schema/delivery_result.py`
-Terminal DLQ record & audit receipt emitted to `webhook:delivery:dlq` and `rag-telemetry-audit-daemon`:
+Terminal DLQ record & audit receipt emitted to `webhook:delivery:dlq` and `webhook:audit:stream` (consumed by `rag-telemetry-audit-daemon`):
 - `delivery_id` (`str`): Correlation ID from `DeliveryTask`.
 - `tenant_id` (`str`): Tenant identifier.
 - `event_type` (`str`): Pipeline milestone event name.
@@ -77,16 +77,19 @@ Every outbound HTTP `POST` dispatched by `rag-webhook-delivery-worker` enforces:
 
 | Key | Data Structure | Producer / Consumer | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
-| `webhook:delivery:stream` | Redis Stream | `rag-notification-dispatch-daemon` & `delayed_poller` $\rightarrow$ `rag-webhook-delivery-worker` | Primary delivery queue. Workers `XACK` immediately on `2xx`, ZSET reschedule, or DLQ routing to prevent PEL bloat. |
-| `webhook:retry:zset` | Redis Sorted Set | `rag-webhook-delivery-worker` $\rightarrow$ `delayed_poller` | Delayed retry queue. Member is serialized `DeliveryTask`; score is `epoch_now + backoff_delay` (exponential backoff with full jitter). Polled via `ZREVRANGEBYSCORE`. |
+| `webhook:delivery:stream` | Redis Stream | `rag-notification-dispatch-daemon` & `delayed_poller` $\rightarrow$ `rag-webhook-delivery-worker` | Primary delivery queue (Consumer Group: `rag-webhook-delivery-workers`). Workers `XACK` immediately on `2xx`, ZSET reschedule, or DLQ routing to prevent PEL bloat. |
+| `webhook:retry:zset` | Redis Sorted Set | `rag-webhook-delivery-worker` $\rightarrow$ `delayed_poller` | Delayed retry queue. Member is serialized `DeliveryTask`; score is `epoch_now + backoff_delay` (exponential backoff with full jitter). Polled atomically via Lua `ZRANGEBYSCORE` (`-inf..epoch_now`) + `ZREM` for FIFO fairness without duplicate re-enqueues. |
 | `webhook:delivery:dlq` | Redis Stream | `rag-webhook-delivery-worker` | Dead-Letter Queue for `3xx`, fatal `4xx`, SSRF rejections, response bombs, and tasks exhausting `max_retries = 5`. |
+| `webhook:audit:stream` | Redis Stream | `rag-webhook-delivery-worker` $\rightarrow$ `rag-telemetry-audit-daemon` | Terminal delivery and failure audit receipts (`DeliveryResult`). |
 
 ---
 
 ## 5. Prometheus Telemetry Metrics (`internal/telemetry/metrics.py`)
 
+*(Labels are strictly bounded to prevent Prometheus cardinality explosions; `tenant_id` and `target_host` are emitted in structured JSON logs and OpenTelemetry spans rather than metric labels.)*
+
 - `webhook_delivery_attempts_total{status="success|retry_scheduled|dlq_fatal"}` (Counter)
-- `webhook_response_bombs_intercepted_total{tenant_id}` (Counter)
-- `webhook_ssrf_rejections_total{tenant_id, target_host}` (Counter)
+- `webhook_response_bombs_intercepted_total` (Counter)
+- `webhook_ssrf_rejections_total{reason}` (Counter)
 - `webhook_delayed_queue_depth` (Gauge)
 - `webhook_active_connections` (Gauge)

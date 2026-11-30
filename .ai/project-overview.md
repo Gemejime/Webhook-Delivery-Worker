@@ -40,7 +40,7 @@ OUTBOUND WEBHOOK DELIVERY PIPELINE
                         ▼                                        ▼
 ┌──────────────────────────────────────┐    ┌────────────────────────────────────────────┐
 │           delayed_poller             │    │        rag-telemetry-audit-daemon          │
-│  ZREVRANGEBYSCORE -> re-enqueue main │    │     (Compliance & failure audit log)       │
+│  Lua ZRANGEBYSCORE + ZREM -> stream  │    │   (Consumes webhook:audit:stream receipts)   │
 └──────────────────────────────────────┘    └────────────────────────────────────────────┘
 ```
 
@@ -74,9 +74,9 @@ OUTBOUND WEBHOOK DELIVERY PIPELINE
 ### In-Scope
 - **Ingestion from Primary Queue**: Consuming dispatch tasks from Redis Streams (`webhook:delivery:stream`).
 - **Pre-Flight DNS Resolution & Socket-Level IP Pinning**: Resolving hostnames via `aiodns`, validating all IPs against RFC 1918, loopback, link-local, multicast, CGNAT, and IPv4-mapped IPv6 ranges, and binding sockets directly to the resolved IP while preserving TLS SNI and `Host` headers.
-- **Delayed Retry Scheduling**: Moving failed retryable deliveries (`408`, `429`, `5xx`, network timeouts) out of the primary stream into a Redis Sorted Set (`webhook:retry:zset`) indexed by Unix epoch retry timestamp (`score = epoch_now + backoff_delay`) to prevent Consumer Group Pending Entries List (PEL) starvation, paired with a companion `delayed_poller` process (`ZREVRANGEBYSCORE`).
+- **Delayed Retry Scheduling**: Moving failed retryable deliveries (`408`, `429`, `5xx`, network timeouts) out of the primary stream into a Redis Sorted Set (`webhook:retry:zset`) indexed by Unix epoch retry timestamp (`score = epoch_now + backoff_delay`) to prevent Consumer Group Pending Entries List (PEL) starvation, paired with a companion `delayed_poller` Deployment (atomic Lua `ZRANGEBYSCORE` + `ZREM`).
 - **Response Bomb Mitigation**: Reading downstream response bodies via bounded streaming buffers, enforcing a hard 64 KB cap and immediately severing sockets if violated.
-- **Dead-Letter Queue (DLQ) & Audit Logging**: Routing non-retryable responses (terminal `4xx` codes, `3xx` redirects, SSRF rejections, or exhausted retries at `max_retries = 5`) to `webhook:delivery:dlq` and publishing terminal audit receipts to `rag-telemetry-audit-daemon`.
+- **Dead-Letter Queue (DLQ) & Audit Logging**: Routing non-retryable responses (terminal `4xx` codes, `3xx` redirects, SSRF rejections, or exhausted retries at `max_retries = 5`) to `webhook:delivery:dlq` and publishing terminal audit receipts to `webhook:audit:stream` (consumed by `rag-telemetry-audit-daemon`).
 
 ### Exclusions (Explicitly Out-of-Scope)
 - **Notification Rule Evaluation**: Matching pipeline milestones or filtering tenant notification preferences (owned by `rag-notification-dispatch-daemon`).

@@ -5,9 +5,10 @@
 | Layer | Technology | Role & Operational Characteristics |
 | :--- | :--- | :--- |
 | **Language Runtime** | Python 3.12+ (64-bit) + `uvloop` | High-throughput asynchronous event-loop multiplexing (`<20 ms` loop lag) |
-| **Networking & Transport** | `httpx` + `httpcore` (Custom Socket Factory) | Intercepts DNS resolution, pins validated IPs, `keepalive_expiry <= 10s`, `follow_redirects=False` |
+| **Operational HTTP Server** | `FastAPI` + `uvicorn` (on `uvloop`) | Internal `:8080` probes (`/healthz`, `/ready`), `/metrics`, `/openapi.yaml`, `/docs` |
+| **Networking & Transport** | `httpx` + `httpcore` (`AsyncNetworkBackend`) | Intercepts `connect_tcp` for IP pinning, `keepalive_expiry <= 10s`, `follow_redirects=False` |
 | **DNS Resolution** | `aiodns` | Asynchronous DNS lookup resolving all A and AAAA records with strict IP validation |
-| **Storage & Broker** | `redis-py` (Redis 7.2) | Primary stream (`webhook:delivery:stream`), delayed retry ZSET (`webhook:retry:zset`), DLQ (`webhook:delivery:dlq`) |
+| **Storage & Broker** | `redis-py` (Redis 7.2) | Primary stream (`webhook:delivery:stream`), delayed retry ZSET (`webhook:retry:zset`), DLQ (`webhook:delivery:dlq`), audit stream (`webhook:audit:stream`) |
 | **Schema Validation** | Pydantic v2 (`api/schema/`) | Strict validation for delivery tasks, DLQ records, and audit receipts |
 | **Observability** | Prometheus + OpenTelemetry + JSON `structlog` | Counters/histograms/gauges, distributed tracing spans, and redacted structured JSON logs |
 | **Compliance Audit** | `rag-telemetry-audit-daemon` | Terminal delivery & failure audit receipts |
@@ -22,7 +23,7 @@ Aligned with `tasks/Production Grade Backend Concepts.pdf`:
 ### Layer 1: API & Routing
 - **Entry Points (`cmd/worker/main.py` & `cmd/delayed_poller/main.py`)**:
   - `cmd/worker/main.py`: Initializes 12-factor configuration (`internal/config/settings.py`), configures `uvloop`, warms up Redis 7.2 and async `httpx`/`httpcore` connection pools, exposes operational HTTP probes/metrics (`/healthz`, `/ready`, `/metrics`, `/openapi.yaml`, `/docs`), and runs the Redis Stream consumer loop.
-  - `cmd/delayed_poller/main.py`: Lightweight companion process polling `webhook:retry:zset` via `ZREVRANGEBYSCORE` and pushing due retry tasks back into `webhook:delivery:stream`.
+  - `cmd/delayed_poller/main.py`: Lightweight companion Deployment polling `webhook:retry:zset` via an atomic Lua script (`ZRANGEBYSCORE` `-inf..epoch_now` + `ZREM`, FIFO order) and pushing due retry tasks back into `webhook:delivery:stream` without duplicate re-enqueues.
   - Graceful Shutdown: Handles `SIGINT`/`SIGTERM` by pausing stream consumption, draining in-flight outbound HTTP connections within a bounded deadline, and closing Redis/HTTP pools cleanly.
 - **Endpoints & Contracts (`api/openapi/openapi.yaml` & `api/schema/`)**:
   - Operational HTTP Endpoints: `GET /healthz`, `GET /ready`, `GET /metrics`, `GET /openapi.yaml`, `GET /docs`.
@@ -58,7 +59,7 @@ Aligned with `tasks/Production Grade Backend Concepts.pdf`:
 - **High Availability & Redundancy**:
   - KEDA `ScaledObject` (`deployments/helm/templates/scaledobject.yaml`) scales pods automatically between `3` and `24` replicas based on `webhook:delivery:stream` pending queue depth.
 - **Creational Design Patterns**:
-  - Explicit dependency injection in `cmd/worker/main.go`/`main.py` wiring configuration, Redis pools, `aiodns` resolver, pinned `httpcore` transport, signer, and telemetry emitters.
+  - Explicit dependency injection in `cmd/worker/main.py` and `cmd/delayed_poller/main.py` wiring configuration, Redis pools, `aiodns` resolver, pinned `httpcore.AsyncNetworkBackend` transport, signer, and telemetry emitters.
 
 ### Layer 4: Security & Identity
 - **SSRF & Network Isolation**:

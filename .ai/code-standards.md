@@ -32,7 +32,7 @@
    - Validate **every** returned IP address without network I/O against blocked CIDRs: loopback (`127.0.0.0/8`, `::1/128`), private networks (RFC 1918), link-local (`169.254.0.0/16`, `fe80::/10`), multicast (`224.0.0.0/4`, `ff00::/8`), carrier-grade NAT (`100.64.0.0/10`), and IPv4-mapped IPv6 (`::ffff:0:0/96`).
    - If **any** returned record falls within a banned range, reject the entire dispatch immediately as an SSRF violation.
 2. **Socket-Level IP Pinning (`internal/transport/pinned_transport.py`)**:
-   - Use a custom `httpcore.AsyncHTTPTransport` socket factory that dials the pre-validated IP address directly, while preserving the original hostname for TLS SNI (`server_hostname`) and the HTTP `Host` header.
+   - Subclass `httpcore.AsyncNetworkBackend` (`connect_tcp`) inside `httpcore.AsyncHTTPTransport` to dial the pre-validated IP address directly while preserving the original hostname for TLS SNI (`server_hostname`), certificate verification, connection pool keys, and the HTTP `Host` header (never rewrite the request URL to the raw IP).
    - Always configure `follow_redirects=False`.
 3. **Short-Keepalive Connection Pool (`internal/transport/client_pool.py`)**:
    - Configure `keepalive_expiry <= 10.0` seconds to bound idle file descriptors and prevent stale socket accumulation.
@@ -44,13 +44,14 @@
 ## Signing, Bulkheads & Retry Invariants
 
 1. **HMAC-SHA256 Signing (`internal/security/signer.py`)**:
-   - Compute deterministic hex digests over `<timestamp>.<payload_bytes>` and inject `X-Signature-256`, `X-Timestamp`, and `X-Delivery-ID` within `P99 <= 0.5 ms`.
+   - Resolve `signing_secret_ref` from local mounted/cached secret storage (never via pod-to-pod HTTP), compute deterministic hex digests over `<timestamp>.<payload_bytes>`, and inject `X-Signature-256`, `X-Timestamp`, and `X-Delivery-ID` within `P99 <= 0.5 ms`.
 2. **Local Tenant Token Buckets (`internal/consumer/tenant_bucket.py`)**:
-   - Enforce per-tenant in-memory concurrency limits so a single slow tenant cannot starve other tenants or exhaust pod file descriptors.
+   - Enforce per-tenant in-memory concurrency limits (default `TENANT_BUCKET_CAPACITY = 50`, `TENANT_BUCKET_REFILL_RATE = 25.0` tokens/s, configurable in `settings.py`) so a single slow tenant cannot starve other tenants or exhaust pod file descriptors.
 3. **Exponential Backoff with Full Jitter (`internal/retry/backoff.py`)**:
-   - For `1 <= attempt <= max_retries` (`max_retries = 5`), compute delay in `[0, min(M, B * 2^attempt)]` with zero negative values.
+   - Initial delivery starts at `attempt = 0`. On retryable failure, if `attempt < max_retries` (`max_retries = 5`), increment `attempt += 1` (`1 <= attempt <= max_retries`) and compute delay in `[0, min(M, B * 2^attempt)]` with defaults `B = 1.0`s (`BACKOFF_BASE_SECONDS`) and `M = 60.0`s (`BACKOFF_MAX_SECONDS`), with zero negative values.
 4. **Status Classification (`internal/retry/classifier.py`)**:
-   - **Fatal (Immediate DLQ)**: `3xx` redirects, `400`, `401`, `403`, `404`, `410`, and other non-retryable `4xx` codes.
+   - **Success**: `200 <= status < 300`.
+   - **Fatal (Immediate DLQ)**: `3xx` redirects, `400`, `401`, `403`, `404`, `410`, and all other non-retryable `4xx` / unexpected status codes.
    - **Retryable (Schedule ZSET)**: `408`, `429`, `5xx`, and network/read timeouts.
 
 ---
