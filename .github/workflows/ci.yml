@@ -72,7 +72,10 @@ jobs:
 
       - name: Run pip-audit dependency check
         run: |
-          if [ -f pyproject.toml ] || [ -f requirements.txt ]; then
+          if [ -f requirements.txt ]; then
+            pip-audit -r requirements.txt
+          elif [ -f pyproject.toml ]; then
+            pip install .
             pip-audit
           else
             echo "No dependency manifest yet (Phase 0); skipping pip-audit."
@@ -149,8 +152,8 @@ jobs:
         run: |
           CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
           if echo "$CHANGED" | grep -qE '^(api/|cmd/|internal/)'; then
-            if ! echo "$CHANGED" | grep -qE '^(\.ai/doc-api\.md|api/openapi/openapi\.yaml)$'; then
-              echo "::error::Code touching api/, cmd/, or internal/ was modified without updating .ai/doc-api.md or api/openapi/openapi.yaml."
+            if ! echo "$CHANGED" | grep -qx '.ai/doc-api.md' || ! echo "$CHANGED" | grep -qx 'api/openapi/openapi.yaml'; then
+              echo "::error::Code touching api/, cmd/, or internal/ was modified without updating both .ai/doc-api.md and api/openapi/openapi.yaml."
               exit 1
             fi
           fi
