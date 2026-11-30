@@ -1,0 +1,195 @@
+name: CI - rag-webhook-delivery-worker
+
+on:
+  push:
+    branches: [main, rag-webhook-delivery-worker]
+  pull_request:
+    branches: [main, rag-webhook-delivery-worker]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-typecheck:
+    name: Lint & Typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lint & typecheck tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff mypy
+          if [ -f pyproject.toml ]; then pip install -e ".[dev]" || true; fi
+
+      - name: Run Ruff format & lint checks
+        run: |
+          if find . -maxdepth 3 -name "*.py" | grep -q .; then
+            ruff format --check .
+            ruff check .
+          else
+            echo "No Python source files yet (Phase 0); skipping ruff."
+          fi
+
+      - name: Run Mypy strict typecheck
+        run: |
+          if [ -d cmd ] || [ -d internal ] || [ -d api ]; then
+            mypy --strict $(for d in cmd internal api; do [ -d "$d" ] && echo "$d"; done)
+          else
+            echo "No Python packages yet (Phase 0); skipping mypy."
+          fi
+
+  security-and-logging-audit:
+    name: Security & Secured Logging Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install security audit tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit pip-audit
+
+      - name: Run Bandit SAST
+        run: |
+          if [ -d cmd ] || [ -d internal ] || [ -d api ]; then
+            bandit -r $(for d in cmd internal api; do [ -d "$d" ] && echo "$d"; done) -ll
+          else
+            echo "No Python packages yet (Phase 0); skipping bandit."
+          fi
+
+      - name: Run pip-audit dependency check
+        run: |
+          if [ -f pyproject.toml ] || [ -f requirements.txt ]; then
+            pip-audit
+          else
+            echo "No dependency manifest yet (Phase 0); skipping pip-audit."
+          fi
+
+      - name: Audit Secured Logging & SSRF Invariants
+        run: |
+          python3 - <<'EOF'
+          import pathlib, re, sys
+
+          py_files = [
+              p for p in pathlib.Path(".").rglob("*.py")
+              if not any(part.startswith(".") or part == "test" for part in p.parts)
+          ]
+          if not py_files:
+              print("No production Python files yet (Phase 0); audit passed.")
+              sys.exit(0)
+
+          errors = []
+          forbidden_patterns = [
+              (re.compile(r"\bprint\s*\("), "Use structured JSON logging instead of print()"),
+              (re.compile(r"follow_redirects\s*=\s*True"), "SSRF invariant violation: follow_redirects must be False"),
+              (re.compile(r"logger\.\w+\(.*?(hmac_secret|webhook_secret|signing_secret|redis_password|Authorization)", re.IGNORECASE),
+               "Potential unredacted secret/auth header in log call"),
+          ]
+
+          for path in py_files:
+              text = path.read_text(encoding="utf-8", errors="ignore")
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  for pattern, msg in forbidden_patterns:
+                      if pattern.search(line):
+                          errors.append(f"{path}:{lineno}: {msg}")
+
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
+          print(f"Audited {len(py_files)} Python files: Secured Logging & SSRF invariants OK.")
+          EOF
+
+  openapi-and-doc-api-sync:
+    name: OpenAPI 3.1 & Doc API Contract Sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify .ai/doc-api.md exists
+        run: |
+          test -s .ai/doc-api.md
+
+      - name: Validate OpenAPI 3.1 specification
+        run: |
+          if [ -f api/openapi/openapi.yaml ]; then
+            python -m pip install --upgrade pip
+            pip install openapi-spec-validator pyyaml
+            python -c "from openapi_spec_validator import validate; import yaml; validate(yaml.safe_load(open('api/openapi/openapi.yaml')))"
+            echo "OpenAPI 3.1 specification is valid."
+          else
+            echo "api/openapi/openapi.yaml not yet created (Phase 0)."
+          fi
+
+      - name: Check Doc API & OpenAPI sync on contract changes
+        if: github.event_name == 'pull_request'
+        run: |
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          if echo "$CHANGED" | grep -qE '^(api/|cmd/|internal/transport/|internal/dlq/|internal/telemetry/)'; then
+            if ! echo "$CHANGED" | grep -qE '^(\.ai/doc-api\.md|api/openapi/openapi\.yaml)$'; then
+              echo "::error::Code touching api/, cmd/, or transport/dlq/telemetry was modified without updating .ai/doc-api.md or api/openapi/openapi.yaml."
+              exit 1
+            fi
+          fi
+          echo "Doc API & OpenAPI sync check passed."
+
+  test-suites:
+    name: Test Suites (Unit, Security & Integration)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-cov
+          if [ -f pyproject.toml ]; then pip install -e ".[dev,test]" || true; fi
+
+      - name: Run Unit & Security SSRF Tests
+        run: |
+          if [ -d test/unit ] || [ -d test/security ]; then
+            pytest $(for d in test/unit test/security; do [ -d "$d" ] && echo "$d"; done) -v
+          else
+            echo "No unit/security tests yet (Phase 0); skipping."
+          fi
+
+      - name: Run Integration Tests
+        env:
+          REDIS_URL: redis://localhost:6379/0
+        run: |
+          if [ -d test/integration ]; then
+            pytest test/integration -v
+          else
+            echo "No integration tests yet (Phase 0); skipping."
+          fi
