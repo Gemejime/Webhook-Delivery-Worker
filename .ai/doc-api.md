@@ -31,6 +31,8 @@ This document is the authoritative specification for all operational HTTP endpoi
 
 ## 2. Pydantic v2 Schema Contracts (`api/schema/`)
 
+All schema models enforce `ConfigDict(extra="forbid")` and are mirrored in `api/openapi/openapi.yaml`.
+
 ### `api/schema/delivery_task.py`
 Inbound task consumed from `webhook:delivery:stream` (produced by `rag-notification-dispatch-daemon`):
 - `delivery_id` (`str`, UUID/ULID): Unique identifier for idempotency and audit correlation.
