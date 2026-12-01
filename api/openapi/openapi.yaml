@@ -216,7 +216,12 @@ components:
           type:
             - string
             - "null"
-          description: Sanitized failure category.
+          description: >
+            Sanitized failure category (ssrf_blocked, response_bomb_64kb,
+            redirect_blocked_3xx, http_4xx_fatal, secret_not_found,
+            max_retries_exceeded, http_408_timeout, http_429_rate_limited,
+            http_5xx, network_timeout, transport_error, tenant_rate_limited,
+            tenant_max_inflight).
         attempt:
           type: integer
           minimum: 0
