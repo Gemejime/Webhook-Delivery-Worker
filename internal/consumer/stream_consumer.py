@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Awaitable
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -24,24 +25,24 @@ class DeliveryHandler(Protocol):
 class AsyncRedisStreamClient(Protocol):
     """Minimal async Redis client protocol for Streams ingestion."""
 
-    async def xgroup_create(
+    def xgroup_create(
         self,
         name: str,
         groupname: str,
         id: str = "$",  # noqa: A002
         mkstream: bool = False,
-    ) -> Any: ...
+    ) -> Awaitable[Any]: ...
 
-    async def xreadgroup(
+    def xreadgroup(
         self,
         groupname: str,
         consumername: str,
-        streams: dict[str, str],
+        streams: dict[Any, Any],
         count: int | None = None,
         block: int | None = None,
-    ) -> list[Any]: ...
+    ) -> Awaitable[Any]: ...
 
-    async def xack(self, name: str, groupname: str, *ids: str) -> int: ...
+    def xack(self, name: str, groupname: str, *ids: str) -> Awaitable[int]: ...
 
 
 def _decode_fields(raw_fields: dict[Any, Any]) -> dict[str, Any]:

@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     BACKOFF_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
     MAX_RETRIES: int = Field(default=5, ge=0)
 
+    # Operational HTTP server & delayed poller settings
+    HTTP_HOST: str = "0.0.0.0"  # nosec B104
+    HTTP_PORT: int = Field(default=8080, ge=1, le=65535)
+    POLLER_INTERVAL_SECONDS: float = Field(default=0.5, gt=0.0)
+    POLLER_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
+    SHUTDOWN_DRAIN_SECONDS: float = Field(default=15.0, gt=0.0)
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
