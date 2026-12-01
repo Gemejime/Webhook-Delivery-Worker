@@ -83,7 +83,15 @@ class StreamConsumer:
         read_count: int = 64,
         block_ms: int = 1000,
         max_concurrent_dispatches: int = 2500,
+        max_pending_recoveries: int = 3,
     ) -> None:
+        if read_count < 1:
+            raise ValueError("read_count must be >= 1")
+        if max_concurrent_dispatches < 1:
+            raise ValueError("max_concurrent_dispatches must be >= 1")
+        if max_pending_recoveries < 0:
+            raise ValueError("max_pending_recoveries must be >= 0")
+
         self._redis = redis_client
         self._handler = handler
         self._stream_key = stream_key
@@ -91,8 +99,14 @@ class StreamConsumer:
         self._consumer_name = consumer_name
         self._read_count = read_count
         self._block_ms = block_ms
+        self._max_concurrent_dispatches = max_concurrent_dispatches
+        self._max_pending_recoveries = max_pending_recoveries
         self._concurrency_sem = asyncio.Semaphore(max_concurrent_dispatches)
         self._inflight_tasks: set[asyncio.Task[None]] = set()
+        self._inflight_ids: set[str] = set()
+        self._completed_unacked: set[str] = set()
+        self._recovery_attempts: dict[str, int] = {}
+        self._recover_pending = True
 
     async def ensure_consumer_group(self) -> None:
         """Create the Redis Stream consumer group if it does not already exist."""
@@ -109,9 +123,44 @@ class StreamConsumer:
 
     async def _ack(self, message_id: str) -> None:
         await self._redis.xack(self._stream_key, self._consumer_group, message_id)
+        self._completed_unacked.discard(message_id)
+        self._recovery_attempts.pop(message_id, None)
+
+    async def _ack_with_recovery(self, message_id: str, *, delivery_id: str | None = None) -> bool:
+        try:
+            await self._ack(message_id)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            attempts = self._recovery_attempts.get(message_id, 0) + 1
+            self._recovery_attempts[message_id] = attempts
+            self._completed_unacked.add(message_id)
+            self._recover_pending = True
+            logger.error(
+                "stream_ack_failed",
+                message_id=message_id,
+                delivery_id=delivery_id,
+                recovery_attempt=attempts,
+                error_type=type(exc).__name__,
+            )
+            if attempts > self._max_pending_recoveries:
+                logger.error(
+                    "stream_pending_recovery_exhausted",
+                    message_id=message_id,
+                    delivery_id=delivery_id,
+                    recovery_attempts=attempts,
+                )
+                self._completed_unacked.discard(message_id)
+                self._recovery_attempts.pop(message_id, None)
+            return False
 
     async def _process_message(self, message_id: str, raw_fields: dict[Any, Any]) -> None:
         start = time.monotonic()
+        if message_id in self._completed_unacked:
+            await self._ack_with_recovery(message_id)
+            return
+
         try:
             task = parse_stream_message(raw_fields)
         except (ValidationError, json.JSONDecodeError, TypeError, ValueError) as exc:
@@ -120,69 +169,129 @@ class StreamConsumer:
                 message_id=message_id,
                 error_type=type(exc).__name__,
             )
-            await self._ack(message_id)
+            await self._ack_with_recovery(message_id)
             return
 
-        async with self._concurrency_sem:
-            try:
-                result = await self._handler.handle(task)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                duration_ms = round((time.monotonic() - start) * 1000.0, 2)
-                logger.error(
-                    "stream_dispatch_unhandled_error",
-                    delivery_id=task.delivery_id,
-                    tenant_id=task.tenant_id,
-                    trace_id=task.trace_id,
-                    attempt=task.attempt,
-                    duration_ms=duration_ms,
-                    error_type=type(exc).__name__,
-                )
-                return
-
-            await self._ack(message_id)
+        try:
+            result = await self._handler.handle(task)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
             duration_ms = round((time.monotonic() - start) * 1000.0, 2)
-            logger.info(
-                "stream_message_processed",
+            attempts = self._recovery_attempts.get(message_id, 0) + 1
+            self._recovery_attempts[message_id] = attempts
+            self._recover_pending = True
+            logger.error(
+                "stream_dispatch_unhandled_error",
+                message_id=message_id,
                 delivery_id=task.delivery_id,
                 tenant_id=task.tenant_id,
                 trace_id=task.trace_id,
                 attempt=task.attempt,
-                status=result.status if result is not None else "completed",
-                status_code=result.http_status if result is not None else None,
+                recovery_attempt=attempts,
                 duration_ms=duration_ms,
+                error_type=type(exc).__name__,
             )
+            if attempts > self._max_pending_recoveries:
+                logger.error(
+                    "stream_pending_recovery_exhausted",
+                    message_id=message_id,
+                    delivery_id=task.delivery_id,
+                    recovery_attempts=attempts,
+                )
+                self._recovery_attempts.pop(message_id, None)
+                await self._ack_with_recovery(message_id, delivery_id=task.delivery_id)
+            return
+
+        acked = await self._ack_with_recovery(message_id, delivery_id=task.delivery_id)
+        if not acked:
+            return
+
+        duration_ms = round((time.monotonic() - start) * 1000.0, 2)
+        logger.info(
+            "stream_message_processed",
+            delivery_id=task.delivery_id,
+            tenant_id=task.tenant_id,
+            trace_id=task.trace_id,
+            attempt=task.attempt,
+            status=result.status if result is not None else "completed",
+            status_code=result.http_status if result is not None else None,
+            duration_ms=duration_ms,
+        )
 
     def _spawn_message_task(
         self,
         message_id: str,
         raw_fields: dict[Any, Any],
     ) -> asyncio.Task[None]:
+        self._inflight_ids.add(message_id)
         task = asyncio.create_task(self._process_message(message_id, raw_fields))
         self._inflight_tasks.add(task)
-        task.add_done_callback(self._inflight_tasks.discard)
+
+        def _on_done(done_task: asyncio.Task[None]) -> None:
+            self._inflight_tasks.discard(done_task)
+            self._inflight_ids.discard(message_id)
+            self._concurrency_sem.release()
+
+        task.add_done_callback(_on_done)
         return task
 
+    async def _reserve_dispatch_slots(self) -> int:
+        await self._concurrency_sem.acquire()
+        reserved = 1
+        while reserved < self._read_count and not self._concurrency_sem.locked():
+            await self._concurrency_sem.acquire()
+            reserved += 1
+        return reserved
+
+    def _release_dispatch_slots(self, count: int) -> None:
+        for _ in range(count):
+            self._concurrency_sem.release()
+
     async def run_once(self) -> list[asyncio.Task[None]]:
-        """Read one batch from Redis Streams and spawn concurrent dispatch tasks."""
-        response = await self._redis.xreadgroup(
-            groupname=self._consumer_group,
-            consumername=self._consumer_name,
-            streams={self._stream_key: ">"},
-            count=self._read_count,
-            block=self._block_ms,
-        )
+        """Read one bounded batch from Redis Streams and spawn concurrent dispatch tasks."""
+        reserved = await self._reserve_dispatch_slots()
+        try:
+            response: list[Any] = []
+            if self._recover_pending:
+                response = await self._redis.xreadgroup(
+                    groupname=self._consumer_group,
+                    consumername=self._consumer_name,
+                    streams={self._stream_key: "0"},
+                    count=reserved,
+                )
+                if not any(entries for _stream_name, entries in response):
+                    self._recover_pending = False
+                    response = []
+
+            if not response:
+                response = await self._redis.xreadgroup(
+                    groupname=self._consumer_group,
+                    consumername=self._consumer_name,
+                    streams={self._stream_key: ">"},
+                    count=reserved,
+                    block=self._block_ms,
+                )
+        except BaseException:
+            self._release_dispatch_slots(reserved)
+            raise
 
         spawned: list[asyncio.Task[None]] = []
-        if not response:
-            return spawned
+        if response:
+            for _stream_name, entries in response:
+                for raw_id, raw_fields in entries:
+                    if len(spawned) >= reserved:
+                        break
+                    message_id = (
+                        raw_id.decode("utf-8") if isinstance(raw_id, bytes) else str(raw_id)
+                    )
+                    if message_id in self._inflight_ids:
+                        continue
+                    spawned.append(self._spawn_message_task(message_id, raw_fields))
 
-        for _stream_name, entries in response:
-            for raw_id, raw_fields in entries:
-                message_id = raw_id.decode("utf-8") if isinstance(raw_id, bytes) else str(raw_id)
-                spawned.append(self._spawn_message_task(message_id, raw_fields))
-
+        unused = reserved - len(spawned)
+        if unused > 0:
+            self._release_dispatch_slots(unused)
         return spawned
 
     async def drain(self) -> None:

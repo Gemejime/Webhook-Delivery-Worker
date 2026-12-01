@@ -11,7 +11,11 @@ _BLOCKED_IPV4_NETWORKS: tuple[tuple[ipaddress.IPv4Network, str], ...] = (
     (ipaddress.IPv4Network("127.0.0.0/8"), "loopback_ipv4"),
     (ipaddress.IPv4Network("169.254.0.0/16"), "link_local_ipv4"),
     (ipaddress.IPv4Network("172.16.0.0/12"), "rfc1918_private"),
+    (ipaddress.IPv4Network("192.0.2.0/24"), "documentation_ipv4"),
     (ipaddress.IPv4Network("192.168.0.0/16"), "rfc1918_private"),
+    (ipaddress.IPv4Network("198.18.0.0/15"), "benchmarking_ipv4"),
+    (ipaddress.IPv4Network("198.51.100.0/24"), "documentation_ipv4"),
+    (ipaddress.IPv4Network("203.0.113.0/24"), "documentation_ipv4"),
     (ipaddress.IPv4Network("224.0.0.0/4"), "multicast_ipv4"),
 )
 

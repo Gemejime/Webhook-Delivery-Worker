@@ -39,7 +39,14 @@ async def read_bounded_response(
 
     Uses ``response.aiter_raw()`` instead of ``aiter_bytes()`` so compressed
     payloads (e.g., gzip bombs) are never auto-decompressed into memory.
+    Enforces a hard ceiling of ``DEFAULT_MAX_RESPONSE_BYTES`` (65,536 bytes).
     """
+    if max_bytes < 1 or max_bytes > DEFAULT_MAX_RESPONSE_BYTES:
+        await response.aclose()
+        raise ValueError(
+            f"max_bytes must be between 1 and {DEFAULT_MAX_RESPONSE_BYTES}, got {max_bytes}"
+        )
+
     content_length_raw = response.headers.get("content-length")
     if content_length_raw is not None:
         try:

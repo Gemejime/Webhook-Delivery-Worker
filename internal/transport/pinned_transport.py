@@ -1,6 +1,7 @@
 """Socket-level IP-pinned HTTP/TLS transport using httpcore AsyncNetworkBackend."""
 
 import ssl
+import time
 from collections.abc import Iterable
 from typing import Any
 
@@ -44,19 +45,33 @@ class PinnedAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
         """Resolve ``host`` via ``SafeDNSResolver`` and dial validated IPs in order."""
         validated_ips = await self._dns_resolver.resolve(host)
         last_error: Exception | None = None
+        deadline = time.monotonic() + timeout if timeout is not None else None
 
         for ip in validated_ips:
+            attempt_timeout = timeout
+            if deadline is not None:
+                attempt_timeout = deadline - time.monotonic()
+                if attempt_timeout <= 0.0:
+                    last_error = httpcore.ConnectTimeout(
+                        f"Connection timeout budget exhausted for {host}:{port}"
+                    )
+                    break
+
             try:
                 return await self._inner_backend.connect_tcp(
                     host=ip,
                     port=port,
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
-            except (httpcore.ConnectError, OSError) as exc:
+            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_error = exc
 
+        if isinstance(last_error, httpcore.ConnectTimeout):
+            raise httpcore.ConnectTimeout(
+                f"Timed out connecting to any validated IP for {host}:{port}"
+            ) from last_error
         if last_error is not None:
             raise httpcore.ConnectError(
                 f"Failed to connect to any validated IP for {host}:{port}"
@@ -93,6 +108,11 @@ class PinnedHTTPTransport(httpx.AsyncHTTPTransport):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if http2:
+            raise ValueError(
+                "HTTP/2 is disabled for guarded webhook delivery until "
+                "transport-level connection abort is supported"
+            )
         pinned_backend = PinnedAsyncNetworkBackend(
             dns_resolver=dns_resolver,
             inner_backend=inner_backend,

@@ -9,7 +9,11 @@ import httpx
 from internal.config.settings import Settings, get_settings
 from internal.security.dns_resolver import SafeDNSResolver
 from internal.transport.pinned_transport import PinnedHTTPTransport
-from internal.transport.response_guard import BoundedResponse, read_bounded_response
+from internal.transport.response_guard import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    BoundedResponse,
+    read_bounded_response,
+)
 
 if TYPE_CHECKING:
     import ssl
@@ -36,6 +40,18 @@ class WebhookClientPool:
         if self._settings.HTTP_KEEPALIVE_EXPIRY_SECONDS > _MAX_KEEPALIVE_EXPIRY_SECONDS:
             raise ValueError(
                 f"HTTP_KEEPALIVE_EXPIRY_SECONDS must be <= {_MAX_KEEPALIVE_EXPIRY_SECONDS}"
+            )
+        if (
+            self._settings.RESPONSE_MAX_BYTES < 1
+            or self._settings.RESPONSE_MAX_BYTES > DEFAULT_MAX_RESPONSE_BYTES
+        ):
+            raise ValueError(
+                f"RESPONSE_MAX_BYTES must be between 1 and {DEFAULT_MAX_RESPONSE_BYTES}"
+            )
+        if http2:
+            raise ValueError(
+                "HTTP/2 is disabled for guarded webhook delivery until "
+                "transport-level connection abort is supported"
             )
 
         resolver = (
@@ -88,6 +104,11 @@ class WebhookClientPool:
             if max_response_bytes is not None
             else self._settings.RESPONSE_MAX_BYTES
         )
+        if limit < 1 or limit > DEFAULT_MAX_RESPONSE_BYTES:
+            raise ValueError(
+                f"max_response_bytes must be between 1 and {DEFAULT_MAX_RESPONSE_BYTES}, "
+                f"got {limit}"
+            )
         async with self._client.stream("POST", url, content=content, headers=headers) as response:
             return await read_bounded_response(response, max_bytes=limit)
 

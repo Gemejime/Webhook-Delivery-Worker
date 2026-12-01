@@ -127,14 +127,18 @@ class TenantBucketManager:
     ) -> AsyncIterator[None]:
         """Acquire a rate token and in-flight slot for ``tenant_id``.
 
-        Releases the in-flight slot unconditionally in ``finally`` even if the
-        wrapped coroutine raises or is cancelled.
+        Tokens count admitted dispatches: if ``wait_for_slot`` is ``False`` and
+        the tenant is already at its concurrency limit, the consumed token is
+        refunded before raising ``TenantConcurrencyLimitError``. Releases the
+        in-flight slot unconditionally in ``finally`` even if the wrapped
+        coroutine raises or is cancelled.
         """
         if not self.try_acquire_token(tenant_id):
             raise TenantRateLimitError(tenant_id)
 
         state = self._get_state(tenant_id)
-        if not wait_for_slot and state.inflight >= self._max_inflight:
+        if not wait_for_slot and (state.inflight >= self._max_inflight or state.semaphore.locked()):
+            state.tokens = min(self._capacity, state.tokens + 1.0)
             raise TenantConcurrencyLimitError(tenant_id)
 
         await state.semaphore.acquire()

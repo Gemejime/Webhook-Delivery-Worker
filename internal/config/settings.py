@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_DISPATCHES: int = Field(default=2500, ge=1)
 
     # Transport, DNS & response guard limits
-    RESPONSE_MAX_BYTES: int = Field(default=65536, ge=1)
+    RESPONSE_MAX_BYTES: int = Field(default=65536, ge=1, le=65536)
     DNS_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0.0)
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0)
     HTTP_READ_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0)
