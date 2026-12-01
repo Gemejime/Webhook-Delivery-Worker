@@ -108,3 +108,18 @@ async def test_gzip_bomb_wire_bytes_not_auto_decompressed() -> None:
     bounded = await read_bounded_response(response)
     assert bounded.bytes_read == len(compressed)
     assert bounded.body == compressed
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1, DEFAULT_MAX_RESPONSE_BYTES + 1])
+async def test_read_bounded_response_rejects_invalid_max_bytes(bad_limit: int) -> None:
+    response, stream = _make_response([b"ok"])
+    with pytest.raises(ValueError, match="max_bytes"):
+        await read_bounded_response(response, max_bytes=bad_limit)
+    assert stream.closed is True
+
+
+async def test_read_bounded_response_allows_smaller_limit() -> None:
+    response, stream = _make_response([b"a" * 100])
+    with pytest.raises(ResponseBombError):
+        await read_bounded_response(response, max_bytes=50)
+    assert stream.closed is True

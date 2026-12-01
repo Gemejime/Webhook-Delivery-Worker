@@ -5,10 +5,12 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import time
 from pathlib import Path
 
 import pytest
+import structlog
 
 from internal.security.signer import (
     FileSecretResolver,
@@ -142,28 +144,41 @@ async def test_signer_p99_latency_under_half_millisecond() -> None:
 async def test_signer_secret_redacted_in_structured_logs(monkeypatch: pytest.MonkeyPatch) -> None:
     secret_value = "whsec_never_log_this_secret_999"
     buf = io.StringIO()
-    monkeypatch.setattr("sys.stdout", buf)
-    configure_logging("INFO")
-    logger = get_logger("test.signer")
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_level = root_logger.level
+    saved_structlog_config = structlog.get_config()
 
-    resolver = InMemorySecretResolver({"ref-redact": secret_value})
-    signer = WebhookSigner(resolver)
-    _, headers = await signer.sign(
-        delivery_id="deliv-redact",
-        signing_secret_ref="ref-redact",
-        payload={"ok": True},
-        timestamp=1700000000,
-    )
+    try:
+        root_logger.handlers.clear()
+        monkeypatch.setattr("sys.stdout", buf)
+        configure_logging("INFO")
+        logger = get_logger("test.signer")
 
-    logger.info(
-        "webhook.signed",
-        delivery_id="deliv-redact",
-        signing_secret_ref="ref-redact",
-        signature=headers["X-Signature-256"],
-        signing_secret=secret_value,
-    )
+        resolver = InMemorySecretResolver({"ref-redact": secret_value})
+        signer = WebhookSigner(resolver)
+        _, headers = await signer.sign(
+            delivery_id="deliv-redact",
+            signing_secret_ref="ref-redact",
+            payload={"ok": True},
+            timestamp=1700000000,
+        )
 
-    output = buf.getvalue()
-    assert secret_value not in output
-    assert "ref-redact" in output
-    assert "[REDACTED]" in output
+        logger.info(
+            "webhook.signed",
+            delivery_id="deliv-redact",
+            signing_secret_ref="ref-redact",
+            signature=headers["X-Signature-256"],
+            signing_secret=secret_value,
+        )
+
+        output = buf.getvalue()
+        assert secret_value not in output
+        assert "ref-redact" in output
+        assert "[REDACTED]" in output
+    finally:
+        for handler in list(root_logger.handlers):
+            handler.close()
+        root_logger.handlers[:] = saved_handlers
+        root_logger.setLevel(saved_level)
+        structlog.configure(**saved_structlog_config)

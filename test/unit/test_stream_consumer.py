@@ -135,3 +135,155 @@ async def test_stream_consumer_acks_invalid_poison_pill_message() -> None:
 
     assert handler.handled == []
     assert redis.acked == [("webhook:delivery:stream", "rag-webhook-delivery-workers", ("9-0",))]
+
+
+async def test_stream_consumer_bounds_admitted_messages() -> None:
+    gate = asyncio.Event()
+    started = 0
+
+    class _GatedHandler:
+        async def handle(self, task: DeliveryTask) -> DeliveryResult:
+            nonlocal started
+            started += 1
+            await gate.wait()
+            return DeliveryResult(
+                delivery_id=task.delivery_id,
+                tenant_id=task.tenant_id,
+                event_type=task.event_type,
+                status="success",
+                http_status=200,
+                attempt=task.attempt,
+                timestamp_epoch=1735689600.0,
+                trace_id=task.trace_id,
+            )
+
+    class _CountingRedis(_FakeRedisClient):
+        def __init__(self, batches: list[list[Any]]) -> None:
+            super().__init__(batches)
+            self.counts_requested: list[int | None] = []
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            self.counts_requested.append(count)
+            return await super().xreadgroup(
+                groupname, consumername, streams, count=count, block=block
+            )
+
+    batch1 = [
+        (
+            b"webhook:delivery:stream",
+            [
+                (b"1-0", {b"task": json.dumps(_sample_task_dict("del-1")).encode("utf-8")}),
+                (b"2-0", {b"task": json.dumps(_sample_task_dict("del-2")).encode("utf-8")}),
+            ],
+        )
+    ]
+    batch2 = [
+        (
+            b"webhook:delivery:stream",
+            [(b"3-0", {b"task": json.dumps(_sample_task_dict("del-3")).encode("utf-8")})],
+        )
+    ]
+    redis = _CountingRedis([batch1, batch2])
+    consumer = StreamConsumer(
+        redis_client=redis,
+        handler=_GatedHandler(),
+        read_count=10,
+        max_concurrent_dispatches=2,
+    )
+
+    tasks1 = await consumer.run_once()
+    assert len(tasks1) == 2
+    assert redis.counts_requested[0] == 2
+    await asyncio.sleep(0)
+    assert started == 2
+
+    second_run = asyncio.create_task(consumer.run_once())
+    await asyncio.sleep(0)
+    assert not second_run.done()
+
+    gate.set()
+    await consumer.drain()
+    tasks2 = await second_run
+    assert len(tasks2) == 1
+    await consumer.drain()
+
+
+async def test_stream_consumer_recovers_handler_and_ack_failures_bounded() -> None:
+    entry = (b"10-0", {b"task": json.dumps(_sample_task_dict("del-10")).encode("utf-8")})
+
+    class _PendingRedis:
+        def __init__(self) -> None:
+            self.pending: list[tuple[bytes, dict[bytes, bytes]]] = [entry]
+            self.streams_read: list[dict[str, str]] = []
+            self.ack_attempts = 0
+            self.fail_first_ack = True
+
+        async def xgroup_create(
+            self,
+            name: str,
+            groupname: str,
+            id: str = "$",  # noqa: A002
+            mkstream: bool = False,
+        ) -> bool:
+            return True
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            self.streams_read.append(dict(streams))
+            if self.pending:
+                return [(b"webhook:delivery:stream", list(self.pending))]
+            return []
+
+        async def xack(self, name: str, groupname: str, *ids: str) -> int:
+            self.ack_attempts += 1
+            if self.fail_first_ack:
+                self.fail_first_ack = False
+                raise RuntimeError("transient redis ack error")
+            self.pending.clear()
+            return len(ids)
+
+    class _FlakyHandler:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def handle(self, task: DeliveryTask) -> DeliveryResult | None:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient handler error")
+            return None
+
+    redis = _PendingRedis()
+    handler = _FlakyHandler()
+    consumer = StreamConsumer(redis_client=redis, handler=handler, max_pending_recoveries=3)
+
+    # 1st attempt: handler raises -> stays pending, not acked
+    await consumer.run_once()
+    await consumer.drain()
+    assert handler.calls == 1
+    assert redis.ack_attempts == 0
+
+    # 2nd attempt (pending "0"): handler succeeds, ack raises -> stays pending, idempotent
+    await consumer.run_once()
+    await consumer.drain()
+    assert handler.calls == 2
+    assert redis.ack_attempts == 1
+
+    # 3rd attempt (pending "0"): ack retried WITHOUT re-running handler.handle()
+    await consumer.run_once()
+    await consumer.drain()
+    assert handler.calls == 2
+    assert redis.ack_attempts == 2
+    assert redis.pending == []

@@ -88,3 +88,27 @@ async def test_acquire_releases_slot_on_cancellation() -> None:
         await task
 
     assert manager.active_inflight("t1") == 0
+
+
+async def test_acquire_refunds_token_on_concurrency_rejection() -> None:
+    clock = _FakeClock()
+    manager = TenantBucketManager(capacity=5, refill_rate=1.0, max_inflight=1, clock=clock)
+
+    async with manager.acquire("t1"):
+        tokens_while_active = manager.available_tokens("t1")
+        assert tokens_while_active == 4.0
+        with pytest.raises(TenantConcurrencyLimitError):
+            async with manager.acquire("t1"):
+                pass
+        assert manager.available_tokens("t1") == 4.0
+
+    # Also reject without waiting when semaphore is locked before inflight increments
+    state = manager._get_state("t1")
+    await state.semaphore.acquire()
+    try:
+        with pytest.raises(TenantConcurrencyLimitError):
+            async with manager.acquire("t1", wait_for_slot=False):
+                pass
+        assert manager.available_tokens("t1") == 4.0
+    finally:
+        state.semaphore.release()

@@ -143,3 +143,41 @@ async def test_pinned_client_preserves_sni_host_header_and_blocks_redirects() ->
     assert inner.streams[0].tls_server_hostnames == ["webhooks.example.com"]
     wire_bytes = b"".join(inner.streams[0].written)
     assert b"Host: webhooks.example.com" in wire_bytes
+
+
+async def test_pinned_backend_falls_back_on_connect_timeout_and_preserves_timeout() -> None:
+    class _TimeoutThenOkBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self, fail_all: bool = False) -> None:
+            self.dialed: list[tuple[str, float | None]] = []
+            self._fail_all = fail_all
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Iterable[SOCKET_OPTION] | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            self.dialed.append((host, timeout))
+            if self._fail_all or len(self.dialed) == 1:
+                raise httpcore.ConnectTimeout("Simulated connect timeout")
+            return _FakeNetworkStream(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        async def sleep(self, seconds: float) -> None:
+            return None
+
+    dns = SafeDNSResolver(
+        resolver=_MutableDNSClient({("webhooks.example.com", "A"): ["93.184.216.34", "1.1.1.1"]})
+    )
+    fallback_backend = _TimeoutThenOkBackend(fail_all=False)
+    pinned = PinnedAsyncNetworkBackend(dns_resolver=dns, inner_backend=fallback_backend)
+    stream = await pinned.connect_tcp("webhooks.example.com", 443, timeout=5.0)
+    assert isinstance(stream, _FakeNetworkStream)
+    assert [host for host, _ in fallback_backend.dialed] == ["93.184.216.34", "1.1.1.1"]
+
+    all_timeout_backend = _TimeoutThenOkBackend(fail_all=True)
+    pinned_fail = PinnedAsyncNetworkBackend(dns_resolver=dns, inner_backend=all_timeout_backend)
+    with pytest.raises(httpcore.ConnectTimeout):
+        await pinned_fail.connect_tcp("webhooks.example.com", 443, timeout=5.0)
+    assert [host for host, _ in all_timeout_backend.dialed] == ["93.184.216.34", "1.1.1.1"]

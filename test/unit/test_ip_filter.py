@@ -14,6 +14,14 @@ from internal.security.ip_filter import SSRFBlockedError, is_public_ip, validate
         "2606:4700:4700::1111",
         "2001:4860:4860::8888",
         "[2606:4700:4700::1111]",
+        "192.0.1.255",
+        "192.0.3.1",
+        "198.17.255.255",
+        "198.20.0.1",
+        "198.51.99.255",
+        "198.51.101.1",
+        "203.0.112.255",
+        "203.0.114.1",
     ],
 )
 def test_public_ips_allowed(public_ip: str) -> None:
@@ -51,6 +59,11 @@ def test_public_ips_allowed(public_ip: str) -> None:
         "::ffff:8.8.8.8",
         "fe80::1%eth0",
         "not-an-ip",
+        "192.0.2.1",
+        "198.18.0.1",
+        "198.19.255.254",
+        "198.51.100.1",
+        "203.0.113.1",
     ],
 )
 def test_blocked_ips_rejected(blocked_ip: str) -> None:

@@ -118,6 +118,6 @@ async def test_streaming_response_bomb_severs_socket_without_oom() -> None:
                 content=b'{"event":"test"}',
                 headers={"Content-Type": "application/json"},
             )
+        assert backend.streams[0].closed is True
 
     assert exc_info.value.bytes_read > 65536
-    assert backend.streams[0].closed is True

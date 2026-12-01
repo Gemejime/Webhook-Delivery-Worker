@@ -121,6 +121,31 @@ async def test_client_pool_rejects_keepalive_above_10_seconds() -> None:
         WebhookClientPool(settings=bad_settings)
 
 
+async def test_client_pool_enforces_response_ceiling_and_disables_http2() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(RESPONSE_MAX_BYTES=65537)
+
+    bad_settings = Settings.model_construct(RESPONSE_MAX_BYTES=70000)
+    with pytest.raises(ValueError, match="RESPONSE_MAX_BYTES"):
+        WebhookClientPool(settings=bad_settings)
+
+    with pytest.raises(ValueError, match="HTTP/2"):
+        WebhookClientPool(http2=True)
+
+    dns = SafeDNSResolver(resolver=_StaticDNSClient(["93.184.216.34"]))
+    backend = _FakeBackend(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    async with WebhookClientPool(dns_resolver=dns, inner_backend=backend) as pool:
+        with pytest.raises(ValueError, match="max_response_bytes"):
+            await pool.post_webhook(
+                "https://hooks.example.com/ingest",
+                content=b"{}",
+                headers={"Content-Type": "application/json"},
+                max_response_bytes=65537,
+            )
+
+
 async def test_client_pool_post_webhook_preserves_host_and_wire_bytes() -> None:
     dns = SafeDNSResolver(resolver=_StaticDNSClient(["93.184.216.34"]))
     backend = _FakeBackend(b"HTTP/1.1 202 Accepted\r\nContent-Length: 8\r\n\r\naccepted")
