@@ -155,11 +155,11 @@ components:
         payload:
           type: object
           additionalProperties: true
-          description: JSON webhook body serialized deterministically for HMAC-SHA256 signing.
+          description: JSON webhook body serialized deterministically (sorted keys, compact separators) for HMAC-SHA256 signing.
         signing_secret_ref:
           type: string
           minLength: 1
-          description: Reference key to resolve the tenant HMAC secret from local/cached store.
+          description: Reference key to resolve the tenant HMAC secret from preloaded local/in-memory secret storage.
         attempt:
           type: integer
           minimum: 0

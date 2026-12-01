@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     HTTP_CONNECT_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0.0)
     HTTP_READ_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0)
     HTTP_KEEPALIVE_EXPIRY_SECONDS: float = Field(default=10.0, gt=0.0, le=10.0)
+    HTTP_MAX_CONNECTIONS: int = Field(default=2500, ge=1)
+    HTTP_MAX_KEEPALIVE_CONNECTIONS: int = Field(default=256, ge=1)
+
+    # Signing secrets storage
+    SIGNING_SECRETS_PATH: str | None = None
 
     # Retry & exponential backoff with full jitter
     BACKOFF_BASE_SECONDS: float = Field(default=1.0, gt=0.0)

@@ -39,8 +39,8 @@ Inbound task consumed from `webhook:delivery:stream` (produced by `rag-notificat
 - `tenant_id` (`str`): Tenant namespace identifier used for local token-bucket bulkheads and telemetry.
 - `target_url` (`AnyHttpUrl`): Destination HTTPS/HTTP webhook URL (resolved and IP-pinned pre-flight).
 - `event_type` (`str`): RAG pipeline milestone event name.
-- `payload` (`dict[str, Any]`): JSON webhook body serialized deterministically for HMAC-SHA256 signing.
-- `signing_secret_ref` (`str`): Reference/key to resolve the tenant HMAC secret from local mounted/cached secret store (`settings.py` / Redis-backed secret cache, never via pod-to-pod HTTP to `rag-kb-catalog-service`, and *never logged*).
+- `payload` (`dict[str, Any]`): JSON webhook body serialized deterministically (`separators=(",", ":")`, `sort_keys=True`) for HMAC-SHA256 signing.
+- `signing_secret_ref` (`str`): Reference/key to resolve the tenant HMAC secret from local preloaded/cached secret storage (`SIGNING_SECRETS_PATH` JSON file or directory mount, or in-memory store; never per-request disk I/O, never via pod-to-pod HTTP to `rag-kb-catalog-service`, and *never logged*).
 - `attempt` (`int`, default `0`, `0 <= attempt <= max_retries`): Current delivery attempt counter (`0` on initial delivery; incremented to `1..max_retries` before each retry enqueue).
 - `max_retries` (`int`, default `5`): Maximum retry attempts before DLQ routing.
 - `trace_id` (`str`): OpenTelemetry correlation trace ID.
@@ -64,7 +64,8 @@ Terminal DLQ record & audit receipt emitted to `webhook:delivery:dlq` and `webho
 Every outbound HTTP `POST` dispatched by `rag-webhook-delivery-worker` enforces:
 - **Method**: `POST`
 - **Redirect Policy**: `follow_redirects=False` (`3xx` responses are treated as terminal failures and routed to DLQ).
-- **Response Ceiling**: Hard `64 KB` (`65,536 bytes`) streaming cap; sockets exceeding this limit are severed immediately.
+- **Connection Pool**: `WebhookClientPool` with `HTTP_MAX_CONNECTIONS=2500`, `HTTP_MAX_KEEPALIVE_CONNECTIONS=256`, and `HTTP_KEEPALIVE_EXPIRY_SECONDS <= 10.0`.
+- **Response Ceiling**: Hard `64 KB` (`65,536 bytes`) streaming raw-wire cap (`read_bounded_response` via `aiter_raw()`, never auto-decompressing); sockets exceeding this limit are severed immediately.
 - **Required Headers**:
   - `Content-Type: application/json`
   - `Host: <target_hostname>` (preserved while TCP socket connects directly to pre-validated pinned IP)
