@@ -20,6 +20,7 @@ spec:
         {{- include "rag-webhook-delivery-worker.labels" . | nindent 8 }}
         {{- include "rag-webhook-delivery-worker.workerSelectorLabels" . | nindent 8 }}
       annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.service.targetPort | quote }}
         prometheus.io/path: "/metrics"
@@ -47,6 +48,9 @@ spec:
             - name: http
               containerPort: {{ .Values.service.targetPort }}
               protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "rag-webhook-delivery-worker.fullname" . }}-config
           env:
             - name: REDIS_URL
               valueFrom:
