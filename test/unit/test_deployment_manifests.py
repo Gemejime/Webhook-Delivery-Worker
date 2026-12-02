@@ -80,7 +80,9 @@ def test_helm_chart_and_values_invariants() -> None:
 
 
 def test_argocd_application_manifest() -> None:
-    app = yaml.safe_load((HELM_DIR / "argocd" / "application.yaml").read_text(encoding="utf-8"))
+    app = yaml.safe_load(
+        (ROOT / "deployments" / "argocd" / "application.yaml").read_text(encoding="utf-8")
+    )
     assert app["apiVersion"] == "argoproj.io/v1alpha1"
     assert app["kind"] == "Application"
     assert app["spec"]["source"]["path"] == "deployments/helm"
