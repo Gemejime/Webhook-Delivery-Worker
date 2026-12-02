@@ -87,3 +87,17 @@ async def test_poller_handles_empty_zset() -> None:
     assert moved == 0
     assert redis.requeued_to_stream == []
     assert WEBHOOK_DELAYED_QUEUE_DEPTH._value.get() == 0
+
+
+async def test_poller_preserves_moved_count_when_zcard_fails() -> None:
+    class _ZCardFailingRedis(FakeLuaPollerRedis):
+        async def zcard(self, name: str) -> int:
+            raise RuntimeError("zcard unavailable")
+
+    redis = _ZCardFailingRedis(due_items=['{"id":1}'], remaining_depth=5)
+    poller = DelayedRetryPoller(redis_client=redis, clock=lambda: 1700000030.0)
+
+    moved = await poller.poll_once()
+
+    assert moved == 1
+    assert redis.requeued_to_stream == ['{"id":1}']

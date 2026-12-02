@@ -287,3 +287,117 @@ async def test_stream_consumer_recovers_handler_and_ack_failures_bounded() -> No
     assert handler.calls == 2
     assert redis.ack_attempts == 2
     assert redis.pending == []
+
+
+async def test_stream_consumer_retains_completion_marker_when_four_acks_fail() -> None:
+    entry = (b"20-0", {b"task": json.dumps(_sample_task_dict("del-20")).encode("utf-8")})
+
+    class _FourFailAckRedis:
+        def __init__(self) -> None:
+            self.pending: list[tuple[bytes, dict[bytes, bytes]]] = [entry]
+            self.ack_attempts = 0
+
+        async def xgroup_create(
+            self,
+            name: str,
+            groupname: str,
+            id: str = "$",  # noqa: A002
+            mkstream: bool = False,
+        ) -> bool:
+            return True
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            if streams.get("webhook:delivery:stream") == "0" and self.pending:
+                return [(b"webhook:delivery:stream", list(self.pending))]
+            return []
+
+        async def xack(self, name: str, groupname: str, *ids: str) -> int:
+            self.ack_attempts += 1
+            if self.ack_attempts <= 4:
+                raise RuntimeError("transient redis ack error")
+            self.pending.clear()
+            return len(ids)
+
+    redis = _FourFailAckRedis()
+    handler = _RecordingHandler()
+    consumer = StreamConsumer(
+        redis_client=redis,
+        handler=handler,
+        max_pending_recoveries=3,
+        ack_exhausted_backoff_seconds=0.0,
+    )
+
+    for _ in range(5):
+        await consumer.run_once()
+        await consumer.drain()
+
+    assert len(handler.handled) == 1
+    assert redis.ack_attempts == 5
+    assert redis.pending == []
+
+
+async def test_stream_consumer_advances_pending_cursor_past_inflight_entries() -> None:
+    entry = (b"30-0", {b"task": json.dumps(_sample_task_dict("del-30")).encode("utf-8")})
+    gate = asyncio.Event()
+
+    class _SlowHandler:
+        async def handle(self, task: DeliveryTask) -> DeliveryResult | None:
+            await gate.wait()
+            return None
+
+    class _CursorRedis:
+        def __init__(self) -> None:
+            self.cursors: list[str] = []
+
+        async def xgroup_create(
+            self,
+            name: str,
+            groupname: str,
+            id: str = "$",  # noqa: A002
+            mkstream: bool = False,
+        ) -> bool:
+            return True
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            cursor = streams["webhook:delivery:stream"]
+            self.cursors.append(cursor)
+            if cursor == "0":
+                return [(b"webhook:delivery:stream", [entry])]
+            return []
+
+        async def xack(self, name: str, groupname: str, *ids: str) -> int:
+            return len(ids)
+
+    redis = _CursorRedis()
+    consumer = StreamConsumer(
+        redis_client=redis,
+        handler=_SlowHandler(),
+        max_concurrent_dispatches=2,
+        block_ms=50,
+    )
+
+    tasks = await consumer.run_once()
+    assert len(tasks) == 1
+    await asyncio.sleep(0)
+
+    # Next pass uses cursor "30-0" (past active entry), sees empty, and falls through to ">"
+    tasks2 = await consumer.run_once()
+    assert tasks2 == []
+    assert redis.cursors == ["0", "30-0", ">"]
+
+    gate.set()
+    await consumer.drain()

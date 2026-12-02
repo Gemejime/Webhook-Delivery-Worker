@@ -58,7 +58,7 @@ def test_helm_chart_and_values_invariants() -> None:
     keda = values["keda"]
     assert keda["minReplicaCount"] == 3
     assert keda["maxReplicaCount"] == 24
-    assert keda["pendingEntriesCount"] == "100"
+    assert keda["lagCount"] == "100"
     assert keda["stream"] == "webhook:delivery:stream"
     assert keda["consumerGroup"] == "rag-webhook-delivery-workers"
 
@@ -126,6 +126,8 @@ def test_helm_templates_structural_invariants() -> None:
 
     scaled_text = (templates_dir / "scaledobject.yaml").read_text(encoding="utf-8")
     assert "redis-streams" in scaled_text
+    assert "lagCount" in scaled_text
+    assert "pendingEntriesCount" not in scaled_text
     assert "argoproj.io/v1alpha1" in scaled_text
     assert "apps/v1" in scaled_text
 

@@ -5,7 +5,7 @@ import pytest
 
 from internal.consumer.tenant_bucket import TenantConcurrencyLimitError, TenantRateLimitError
 from internal.retry.classifier import classify_exception, classify_status_code
-from internal.security.dns_resolver import DNSResolutionError
+from internal.security.dns_resolver import DNSResolutionError, DNSTimeoutError
 from internal.security.ip_filter import SSRFBlockedError
 from internal.security.signer import SecretNotFoundError
 from internal.transport.response_guard import ResponseBombError
@@ -57,6 +57,7 @@ def test_classify_retryable_statuses(status_code: int, expected_reason: str) -> 
     ("exc", "expected_status", "expected_reason", "expected_http"),
     [
         (SSRFBlockedError("private ip", reason="private_cidr"), "dlq_fatal", "ssrf_blocked", None),
+        (DNSTimeoutError("timed out"), "retry_scheduled", "dns_timeout", None),
         (DNSResolutionError("no records"), "dlq_fatal", "ssrf_blocked", None),
         (
             ResponseBombError(status_code=200, bytes_read=65537, max_bytes=65536),

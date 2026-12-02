@@ -110,6 +110,8 @@ def test_env_file_overrides_settings_and_client_pool(
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
+    for field_name in Settings.model_fields:
+        monkeypatch.delenv(field_name, raising=False)
     get_settings.cache_clear()
     try:
         cfg = Settings(_env_file=env_file)

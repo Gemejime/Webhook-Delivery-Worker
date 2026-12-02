@@ -304,3 +304,73 @@ def test_operational_http_endpoints() -> None:
     docs_resp = client.get("/docs")
     assert docs_resp.status_code == 200
     assert "swagger-ui" in docs_resp.text.lower()
+
+
+async def test_handler_outbox_recovers_audit_without_repeating_post_or_retry() -> None:
+    import pytest
+
+    class _CountingPool(FakeClientPool):
+        def __init__(self, outcome: BoundedResponse) -> None:
+            super().__init__(outcome)
+            self.calls = 0
+
+        async def post_webhook(
+            self,
+            url: str,
+            *,
+            content: bytes,
+            headers: dict[str, str],
+            max_response_bytes: int | None = None,
+        ) -> BoundedResponse:
+            self.calls += 1
+            return await super().post_webhook(
+                url, content=content, headers=headers, max_response_bytes=max_response_bytes
+            )
+
+    class _FlakyAuditRedis(FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_audit = True
+
+        async def xadd(
+            self,
+            name: str,
+            fields: Mapping[Any, Any],
+            id: str = "*",  # noqa: A002
+            maxlen: int | None = None,
+            approximate: bool = True,
+        ) -> bytes:
+            if name == "webhook:audit:stream" and self.fail_audit:
+                self.fail_audit = False
+                raise RuntimeError("audit write failed")
+            return await super().xadd(name, fields, id=id, maxlen=maxlen, approximate=approximate)
+
+    redis = _FlakyAuditRedis()
+    pool = _CountingPool(
+        BoundedResponse(status_code=503, body=b"busy", headers=httpx.Headers({}), bytes_read=4)
+    )
+    signer = WebhookSigner(InMemorySecretResolver({"valid-ref": "whsec_test_key"}))
+    handler = WebhookDeliveryHandler(
+        tenant_bucket=TenantBucketManager(capacity=50, refill_rate=25.0),
+        signer=signer,
+        client_pool=pool,
+        retry_scheduler=ZSetRetryScheduler(redis_client=redis, clock=lambda: 1700000000.0),
+        dlq_publisher=DLQPublisher(redis_client=redis),
+        clock=lambda: 1700000000.0,
+    )
+    task = _make_task(attempt=1, max_retries=5)
+
+    with pytest.raises(RuntimeError, match="audit write failed"):
+        await handler.handle(task, entry_id="99-0")
+
+    assert pool.calls == 1
+    assert len(redis.zadd_calls) == 1
+    assert redis.xadd_calls == []
+
+    # Recovery retry with same entry_id skips both POST and ZSET reschedule
+    recovered = await handler.handle(task, entry_id="99-0")
+    assert recovered.status == "retry_scheduled"
+    assert recovered.attempt == 2
+    assert pool.calls == 1
+    assert len(redis.zadd_calls) == 1
+    assert [s for s, _ in redis.xadd_calls] == ["webhook:audit:stream"]

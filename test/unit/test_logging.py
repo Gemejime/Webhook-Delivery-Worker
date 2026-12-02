@@ -63,3 +63,16 @@ def test_logging_redacts_nested_sequences_exceptions_and_stdlib(
         root_logger.handlers[:] = saved_handlers
         root_logger.setLevel(saved_level)
         structlog.configure(**saved_structlog_config)
+
+
+def test_sanitize_string_redacts_complete_authorization_header_across_schemes() -> None:
+    from internal.telemetry.logging import _sanitize_string
+
+    assert (
+        _sanitize_string("Authorization: CustomScheme secret-part-1 secret-part-2, Host: api")
+        == "Authorization: [REDACTED], Host: api"
+    )
+    assert (
+        _sanitize_string('Authorization="Digest token123 realm456"; X-Ok=1')
+        == 'Authorization="[REDACTED]"; X-Ok=1'
+    )

@@ -137,9 +137,10 @@ async def test_streaming_bomb_severs_tcp_socket_with_flat_memory(path: str) -> N
         if sys.platform != "win32":
             import resource
 
-            rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            rss_multiplier = 1 if sys.platform == "darwin" else 1024
+            rss_before_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * rss_multiplier
         else:
-            rss_before = 0
+            rss_before_bytes = 0
 
         async with _chaos_bomb_server() as (port, stats):
             backend = LocalRedirectBackend(local_port=port)
@@ -170,8 +171,9 @@ async def test_streaming_bomb_severs_tcp_socket_with_flat_memory(path: str) -> N
         if sys.platform != "win32":
             import resource
 
-            rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            # ru_maxrss is in KiB on Linux; verify growth stays < 64 MiB
-            assert (rss_after - rss_before) < 64 * 1024
+            rss_multiplier = 1 if sys.platform == "darwin" else 1024
+            rss_after_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * rss_multiplier
+            # Verify RSS growth stays < 64 MiB (normalized to bytes on Linux and macOS)
+            assert (rss_after_bytes - rss_before_bytes) < 64 * 1024 * 1024
     finally:
         tracemalloc.stop()

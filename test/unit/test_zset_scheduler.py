@@ -58,12 +58,12 @@ async def test_schedule_retry_increments_attempt_and_zadds_with_epoch_score() ->
 
     assert updated.attempt == 2
     assert 0.0 <= delay <= 4.0
-    assert retry_at == pytest.approx(1700000000.0 + delay)
+    assert retry_at == pytest.approx(1700000000.0 + delay, rel=0.0, abs=1e-6)
     assert len(redis.calls) == 1
     zset_key, mapping = redis.calls[0]
     assert zset_key == "webhook:retry:zset"
     serialized, score = next(iter(mapping.items()))
-    assert score == pytest.approx(retry_at)
+    assert score == pytest.approx(retry_at, rel=0.0, abs=1e-6)
     rehydrated = DeliveryTask.model_validate_json(serialized)
     assert rehydrated.attempt == 2
     assert rehydrated.delivery_id == "deliv-123"
@@ -92,9 +92,9 @@ async def test_reschedule_throttled_does_not_burn_attempt() -> None:
 
     assert rescheduled.attempt == 5
     assert delay == 0.25
-    assert retry_at == pytest.approx(1700000100.25)
+    assert retry_at == pytest.approx(1700000100.25, rel=0.0, abs=1e-6)
     assert len(redis.calls) == 1
     _, mapping = redis.calls[0]
     serialized, score = next(iter(mapping.items()))
-    assert score == pytest.approx(1700000100.25)
+    assert score == pytest.approx(1700000100.25, rel=0.0, abs=1e-6)
     assert DeliveryTask.model_validate_json(serialized).attempt == 5

@@ -98,3 +98,49 @@ async def test_publish_dlq_writes_sanitized_dlq_and_audit_without_pii() -> None:
     audit_stream, audit_fields = redis.entries[1]
     assert audit_stream == "webhook:audit:stream"
     assert DeliveryResult.model_validate_json(audit_fields["result"]) == result
+
+
+async def test_publish_dlq_is_idempotent_when_audit_write_retries() -> None:
+    import pytest
+
+    class FlakyAuditRedis(FakeStreamPublishRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_audit = True
+
+        async def xadd(
+            self,
+            name: str,
+            fields: Mapping[Any, Any],
+            id: str = "*",  # noqa: A002
+            maxlen: int | None = None,
+            approximate: bool = True,
+        ) -> bytes:
+            if name == "webhook:audit:stream" and self.fail_audit:
+                self.fail_audit = False
+                raise RuntimeError("transient audit stream failure")
+            return await super().xadd(name, fields, id=id, maxlen=maxlen, approximate=approximate)
+
+    redis = FlakyAuditRedis()
+    publisher = DLQPublisher(redis_client=redis)
+    task = _sample_task()
+    result = DeliveryResult(
+        delivery_id=task.delivery_id,
+        tenant_id=task.tenant_id,
+        event_type=task.event_type,
+        status="dlq_fatal",
+        http_status=302,
+        failure_reason="redirect_blocked_3xx",
+        attempt=task.attempt,
+        timestamp_epoch=1700000005.0,
+        trace_id=task.trace_id,
+    )
+
+    with pytest.raises(RuntimeError, match="transient audit stream failure"):
+        await publisher.publish_dlq(result, task, idempotency_key="10-0")
+
+    assert [s for s, _ in redis.entries] == ["webhook:delivery:dlq"]
+    dlq_id, audit_id = await publisher.publish_dlq(result, task, idempotency_key="10-0")
+    assert dlq_id == "1700000000000-1"
+    assert audit_id == "1700000000000-2"
+    assert [s for s, _ in redis.entries] == ["webhook:delivery:dlq", "webhook:audit:stream"]
