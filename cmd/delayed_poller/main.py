@@ -8,9 +8,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from redis.asyncio import Redis
-
 from internal.config.settings import Settings, get_settings
+from internal.queue.redis_client import create_redis_client
 from internal.telemetry.logging import configure_logging, get_logger
 from internal.telemetry.metrics import WEBHOOK_DELAYED_QUEUE_DEPTH
 
@@ -137,7 +136,7 @@ async def run_poller(settings: Settings | None = None) -> None:
     cfg = settings or get_settings()
     configure_logging(cfg.LOG_LEVEL)
 
-    redis_client = Redis.from_url(cfg.REDIS_URL, decode_responses=False)
+    redis_client = create_redis_client(cfg)
     poller = DelayedRetryPoller(
         redis_client=redis_client,
         zset_key=cfg.RETRY_ZSET_KEY,

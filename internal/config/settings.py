@@ -26,6 +26,8 @@ class Settings(BaseSettings):
 
     # Redis 7.2 connection & stream/ZSET keys
     REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_CLUSTER_ADDRS: str | None = None
+    REDIS_PASSWORD: str | None = None
     STREAM_KEY: str = "webhook:delivery:stream"
     CONSUMER_GROUP: str = "rag-webhook-delivery-workers"
     CONSUMER_NAME: str = Field(default_factory=socket.gethostname)
@@ -65,9 +67,9 @@ class Settings(BaseSettings):
     POLLER_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
     SHUTDOWN_DRAIN_SECONDS: float = Field(default=15.0, gt=0.0)
 
-    @field_validator("SIGNING_SECRETS_PATH", mode="before")
+    @field_validator("SIGNING_SECRETS_PATH", "REDIS_CLUSTER_ADDRS", "REDIS_PASSWORD", mode="before")
     @classmethod
-    def _empty_secrets_path_to_none(cls, value: str | None) -> str | None:
+    def _empty_optional_str_to_none(cls, value: str | None) -> str | None:
         if isinstance(value, str) and not value.strip():
             return None
         return value

@@ -13,7 +13,6 @@ from typing import Any, Protocol
 import uvicorn
 from fastapi import FastAPI, Response
 from fastapi.responses import JSONResponse
-from redis.asyncio import Redis
 
 from api.schema.delivery_result import DeliveryResult
 from api.schema.delivery_task import DeliveryTask
@@ -21,6 +20,7 @@ from internal.config.settings import Settings, get_settings
 from internal.consumer.stream_consumer import StreamConsumer
 from internal.consumer.tenant_bucket import TenantBucketManager, TenantBulkheadError
 from internal.dlq.publisher import DLQPublisher
+from internal.queue.redis_client import create_redis_client
 from internal.retry.classifier import (
     ClassificationResult,
     classify_exception,
@@ -380,7 +380,7 @@ async def run_worker(settings: Settings | None = None) -> None:
     configure_logging(cfg.LOG_LEVEL)
     configure_tracing(cfg.SERVICE_NAME)
 
-    redis_client = Redis.from_url(cfg.REDIS_URL, decode_responses=False)
+    redis_client = create_redis_client(cfg)
     state = WorkerState(redis_client=redis_client, retry_zset_key=cfg.RETRY_ZSET_KEY)
 
     dns_resolver = SafeDNSResolver(timeout_seconds=cfg.DNS_TIMEOUT_SECONDS)

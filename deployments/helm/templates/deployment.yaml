@@ -57,6 +57,11 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.redis.auth.existingSecret }}
                   key: {{ .Values.redis.auth.urlSecretKey }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.auth.existingSecret }}
+                  key: {{ .Values.redis.auth.passwordSecretKey }}
             - name: STREAM_KEY
               value: {{ .Values.redis.stream | quote }}
             - name: CONSUMER_GROUP
@@ -151,6 +156,11 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.redis.auth.existingSecret }}
                   key: {{ .Values.redis.auth.urlSecretKey }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.auth.existingSecret }}
+                  key: {{ .Values.redis.auth.passwordSecretKey }}
             - name: STREAM_KEY
               value: {{ .Values.redis.stream | quote }}
             - name: RETRY_ZSET_KEY

@@ -52,7 +52,7 @@ egressDmz:
     #   effect: "NoSchedule"
 
 redis:
-  host: redis.redis.svc.cluster.local
+  host: rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local
   port: 6379
   stream: webhook:delivery:stream
   consumerGroup: rag-webhook-delivery-workers
@@ -116,9 +116,9 @@ networkPolicy:
     port: 53
   redis:
     namespaceSelector:
-      kubernetes.io/metadata.name: redis
+      kubernetes.io/metadata.name: egress-dmz
     podSelector:
-      app.kubernetes.io/name: redis
+      app.kubernetes.io/name: redis-cluster
     port: 6379
     cidrs: []
   telemetryAudit:
@@ -148,6 +148,7 @@ env:
   SERVICE_NAME: "rag-webhook-delivery-worker"
   LOG_LEVEL: "INFO"
   REDIS_URL: "redis://localhost:6379/0"
+  REDIS_CLUSTER_ADDRS: "rag-webhook-delivery-worker-redis-0.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-1.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-2.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379"
   CONSUMER_GROUP: "rag-webhook-delivery-workers"
   STREAM_READ_COUNT: "64"
   STREAM_BLOCK_MS: "1000"

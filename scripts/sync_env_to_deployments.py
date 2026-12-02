@@ -88,7 +88,8 @@ def compute_drift(
             diffs.append(f"  + missing in values.yaml: {key}={exp_val!r}")
         elif actual[key] != exp_val:
             diffs.append(
-                f"  ~ value mismatch for {key}: values.yaml={actual[key]!r} vs .env.prod={exp_val!r}"
+                f"  ~ value mismatch for {key}: "
+                f"values.yaml={actual[key]!r} vs .env.prod={exp_val!r}"
             )
     for key in actual:
         if key not in expected:
@@ -117,7 +118,12 @@ def update_values_yaml(values_text: str, expected_env: dict[str, object]) -> str
     if pattern.search(values_text):
         updated = pattern.sub(new_env_block, values_text, count=1)
     else:
-        separator = "" if values_text.endswith("\n\n") else ("\n" if values_text.endswith("\n") else "\n\n")
+        if values_text.endswith("\n\n"):
+            separator = ""
+        elif values_text.endswith("\n"):
+            separator = "\n"
+        else:
+            separator = "\n\n"
         updated = f"{values_text}{separator}{new_env_block}"
     return updated
 
@@ -146,7 +152,8 @@ def main() -> int:
     if not ENV_PROD_PATH.exists():
         if args.check_only:
             print(
-                f"SKIP: {ENV_PROD_PATH.name} not found (gitignored local file); skipping drift check."
+                f"SKIP: {ENV_PROD_PATH.name} not found "
+                "(gitignored local file); skipping drift check."
             )
             return 0
         print(f"ERROR: Missing source env file: {ENV_PROD_PATH}", file=sys.stderr)
@@ -170,7 +177,8 @@ def main() -> int:
         diffs = compute_drift(expected_env, existing_env)
         if diffs:
             print(
-                "ERROR: Environment drift detected between .env.prod and deployments/helm/values.yaml:",
+                "ERROR: Environment drift detected between "
+                ".env.prod and deployments/helm/values.yaml:",
                 file=sys.stderr,
             )
             for diff in diffs:
@@ -181,7 +189,8 @@ def main() -> int:
             )
             return 1
         print(
-            f"OK: deployments/helm/values.yaml is in sync with .env.prod ({len(expected_env)} keys)."
+            "OK: deployments/helm/values.yaml is in sync "
+            f"with .env.prod ({len(expected_env)} keys)."
         )
         return 0
 
@@ -192,9 +201,8 @@ def main() -> int:
         return 1
 
     VALUES_YAML_PATH.write_text(updated_text, encoding="utf-8")
-    print(
-        f"SYNCED: Updated {VALUES_YAML_PATH.relative_to(REPO_ROOT)} with {len(expected_env)} keys from .env.prod."
-    )
+    rel_path = VALUES_YAML_PATH.relative_to(REPO_ROOT)
+    print(f"SYNCED: Updated {rel_path} with {len(expected_env)} keys from .env.prod.")
     return 0
 
 
