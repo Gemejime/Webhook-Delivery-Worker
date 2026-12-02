@@ -52,7 +52,7 @@ Terminal DLQ record & audit receipt emitted to `webhook:delivery:dlq` and `webho
 - `event_type` (`str`): Pipeline milestone event name.
 - `status` (`Literal["success", "retry_scheduled", "dlq_fatal"]`): Outcome classification.
 - `http_status` (`int | None`): Downstream HTTP status code (if an HTTP response was received).
-- `failure_reason` (`str | None`): Sanitized failure category (`ssrf_blocked`, `response_bomb_64kb`, `redirect_blocked_3xx`, `http_4xx_fatal`, `secret_not_found`, `max_retries_exceeded`, `http_408_timeout`, `http_429_rate_limited`, `http_5xx`, `network_timeout`, `transport_error`, `tenant_rate_limited`, `tenant_max_inflight`).
+- `failure_reason` (`str | None`): Sanitized failure category (`ssrf_blocked`, `response_bomb_64kb`, `redirect_blocked_3xx`, `http_4xx_fatal`, `secret_not_found`, `max_retries_exceeded`, `http_408_timeout`, `http_429_rate_limited`, `http_5xx`, `dns_timeout`, `network_timeout`, `transport_error`, `tenant_rate_limited`, `tenant_max_inflight`).
 - `attempt` (`int`): Attempt number at termination.
 - `timestamp_epoch` (`float`): Unix epoch timestamp of outcome.
 - `trace_id` (`str`): OpenTelemetry correlation trace ID.

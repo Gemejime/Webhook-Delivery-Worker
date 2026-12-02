@@ -26,7 +26,7 @@ Implement **Phase 4: Chaos Hardening & Egress DMZ Rollout** for `rag-webhook-del
    - `deployments/helm/Chart.yaml`: Chart metadata (`name: rag-webhook-delivery-worker`, `apiVersion: v2`, `version: 0.1.0`, `appVersion: "0.1.0"`).
    - `deployments/helm/values.yaml`: Calibrated defaults:
      - Worker resources: `requests: {cpu: 500m, memory: 512Mi}`, `limits: {cpu: 2000m, memory: 1.5Gi}`
-     - KEDA: `minReplicaCount: 3`, `maxReplicaCount: 24`, `pendingEntriesCount: "100"`, `stream: webhook:delivery:stream`, `consumerGroup: rag-webhook-delivery-workers`, and `TriggerAuthentication` / secret-ref support for Redis auth (never inline credentials).
+     - KEDA: `minReplicaCount: 3`, `maxReplicaCount: 24`, `lagCount: "100"`, `stream: webhook:delivery:stream`, `consumerGroup: rag-webhook-delivery-workers`, and `TriggerAuthentication` / secret-ref support for Redis auth (never inline credentials).
      - ArgoCD progressive rollout toggle (`rollout.enabled: false` by default) with canary steps (`setWeight`, `pause`) and Prometheus analysis gates.
      - Egress DMZ node pool `nodeSelector` / `tolerations` placeholders, AWS IMDSv2 host requirement (`HttpTokens=required`, `HttpPutResponseHopLimit=1`)
      - Security context: `runAsNonRoot: true`, `runAsUser: 65532`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities: {drop: ["ALL"]}`
@@ -45,7 +45,7 @@ Implement **Phase 4: Chaos Hardening & Egress DMZ Rollout** for `rag-webhook-del
        - **Worker pods**: Ingress denies all except `:8080` from Prometheus / kubelet probes; Egress denies pod-to-pod traffic, blocks IPv4 RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local/IMDS (`169.254.0.0/16`), and CGNAT (`100.64.0.0/10`) (plus IPv6 `fc00::/7`, `fe80::/10`, `::1/128` when dual-stack), and allows DNS (`:53`), Redis (`:6379`), `rag-telemetry-audit-daemon`, and public internet via NAT Gateway.
        - **`delayed-poller` pods**: Ingress `Deny All`; Egress restricted solely to DNS (`:53`) and Redis (`:6379`)—no public internet NAT egress.
    - `deployments/helm/templates/scaledobject.yaml` & `deployments/helm/templates/triggerauthentication.yaml`:
-     - KEDA `ScaledObject` dynamically targeting `apps/v1 Deployment` (`rollout.enabled=false`) or `argoproj.io/v1alpha1 Rollout` (`rollout.enabled=true`) with `redis-streams` trigger on `webhook:delivery:stream` / `rag-webhook-delivery-workers` (`pendingEntriesCount: "100"`), `minReplicaCount: 3`, `maxReplicaCount: 24`, referencing `TriggerAuthentication` (`templates/triggerauthentication.yaml` / secret ref) for Redis auth.
+     - KEDA `ScaledObject` dynamically targeting `apps/v1 Deployment` (`rollout.enabled=false`) or `argoproj.io/v1alpha1 Rollout` (`rollout.enabled=true`) with `redis-streams` trigger on `webhook:delivery:stream` / `rag-webhook-delivery-workers` (`lagCount: "100"`), `minReplicaCount: 3`, `maxReplicaCount: 24`, referencing `TriggerAuthentication` (`templates/triggerauthentication.yaml` / secret ref) for Redis auth.
 
 4. **CI, Tooling, Documentation & Verification**:
    - Update `Makefile` (add `test-chaos` / include `test/chaos` with CI-safe defaults) and `.github/workflows/ci.yml` (`test-suites` job for `test/chaos`, plus a `helm-lint` step using `azure/setup-helm@v4` for `helm lint` and `helm template` with `rollout.enabled=false` and `rollout.enabled=true`).

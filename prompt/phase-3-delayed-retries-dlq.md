@@ -42,7 +42,7 @@ Implement **Phase 3: Delayed Retries & DLQ Routing** for `rag-webhook-delivery-w
      - OpenTelemetry `Tracer` setup (`configure_tracing(service_name: str)`) and `get_tracer(name: str)` helper with safe no-op fallback if no exporter is configured.
 
 5. **Delayed Poller (`cmd/delayed_poller/main.py`)**:
-   - `DelayedRetryPoller`: Executes a single **atomic** Redis Lua script (`KEYS = [retry_zset_key, stream_key]`) that selects due members via `ZRANGEBYSCORE KEYS[1] -inf ARGV[1] LIMIT 0 ARGV[2]` (for FIFO fairness, intentionally preferred over `ZREVRANGEBYSCORE` in the Plan PDF), removes them via `ZREM`, and re-enqueues each member via `XADD KEYS[2] * task <member>` (matching `StreamConsumer.parse_stream_message()`'s `"task"` envelope) in one atomic step so a process crash cannot drop tasks.
+   - `DelayedRetryPoller`: Executes a single Redis Lua script (`KEYS = [retry_zset_key, stream_key]`) that selects due members via `ZRANGEBYSCORE KEYS[1] -inf ARGV[1] LIMIT 0 ARGV[2]`, writes due members to the stream via `XADD KEYS[2] * task <member>` (matching `StreamConsumer.parse_stream_message()`'s `"task"` envelope) **before** removing them from the retry ZSET via `ZREM`. An `XADD` failure leaves members available in the ZSET for a later poll, while partial writes may result in duplicate deliveries.
    - `main()` entrypoint with `uvloop` (on non-Windows), graceful `SIGINT`/`SIGTERM` shutdown, and structured JSON logging.
 
 6. **Worker Entrypoint & Delivery Orchestrator (`cmd/worker/main.py`)**:
