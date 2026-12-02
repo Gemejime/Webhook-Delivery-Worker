@@ -1,4 +1,4 @@
-.PHONY: lint format typecheck security openapi-validate test
+.PHONY: lint format typecheck security openapi-validate test test-chaos
 
 lint:
 	ruff format --check .
@@ -19,3 +19,6 @@ openapi-validate:
 
 test:
 	pytest test/unit test/security -v
+
+test-chaos:
+	pytest test/chaos -v

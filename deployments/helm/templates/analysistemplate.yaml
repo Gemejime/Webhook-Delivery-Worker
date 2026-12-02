@@ -1,0 +1,32 @@
+{{- if .Values.rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "rag-webhook-delivery-worker.fullname" . }}-canary-analysis
+  labels:
+    {{- include "rag-webhook-delivery-worker.labels" . | nindent 4 }}
+spec:
+  metrics:
+    # Note: Pod/revision filtering relies on Prometheus Kubernetes service-discovery
+    # relabeling because the application counter only emits the `status` label.
+    - name: dlq-fatal-rate
+      interval: 30s
+      count: 4
+      failureLimit: 1
+      successCondition: "result[0] <= {{ .Values.rollout.analysis.dlqFatalRateThreshold }}"
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress }}
+          query: |
+            sum(rate(webhook_delivery_attempts_total{status="dlq_fatal"}[2m]))
+    - name: retry-scheduled-rate
+      interval: 30s
+      count: 4
+      failureLimit: 2
+      successCondition: "result[0] <= {{ .Values.rollout.analysis.retryScheduledRateThreshold }}"
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress }}
+          query: |
+            sum(rate(webhook_delivery_attempts_total{status="retry_scheduled"}[2m]))
+{{- end }}

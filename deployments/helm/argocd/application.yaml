@@ -1,0 +1,38 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: rag-webhook-delivery-worker
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/rag-platform/rag-webhook-delivery-worker.git
+    targetRevision: main
+    path: deployments/helm
+    helm:
+      valueFiles:
+        - values.yaml
+      parameters:
+        - name: rollout.enabled
+          value: "true"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: egress-dmz
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: argoproj.io
+      kind: Rollout
+      jsonPointers:
+        - /spec/replicas

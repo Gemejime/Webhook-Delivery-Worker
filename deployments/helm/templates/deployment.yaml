@@ -1,0 +1,142 @@
+{{- if not .Values.rollout.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rag-webhook-delivery-worker.fullname" . }}
+  labels:
+    {{- include "rag-webhook-delivery-worker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  annotations:
+    egress-dmz.security/imdsv2-http-tokens: {{ .Values.egressDmz.awsImdsV2.httpTokens | quote }}
+    egress-dmz.security/imdsv2-hop-limit: {{ .Values.egressDmz.awsImdsV2.httpPutResponseHopLimit | quote }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "rag-webhook-delivery-worker.workerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "rag-webhook-delivery-worker.labels" . | nindent 8 }}
+        {{- include "rag-webhook-delivery-worker.workerSelectorLabels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.service.port | quote }}
+        prometheus.io/path: "/metrics"
+        egress-dmz.security/imdsv2-http-tokens: {{ .Values.egressDmz.awsImdsV2.httpTokens | quote }}
+        egress-dmz.security/imdsv2-hop-limit: {{ .Values.egressDmz.awsImdsV2.httpPutResponseHopLimit | quote }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.egressDmz.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.egressDmz.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.auth.existingSecret }}
+                  key: {{ .Values.redis.auth.urlSecretKey }}
+            - name: STREAM_KEY
+              value: {{ .Values.redis.stream | quote }}
+            - name: CONSUMER_GROUP
+              value: {{ .Values.redis.consumerGroup | quote }}
+            - name: RETRY_ZSET_KEY
+              value: {{ .Values.redis.retryZsetKey | quote }}
+            - name: DLQ_STREAM_KEY
+              value: {{ .Values.redis.dlqStreamKey | quote }}
+            - name: AUDIT_STREAM_KEY
+              value: {{ .Values.redis.auditStreamKey | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+{{- end }}
+{{- if .Values.delayedPoller.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rag-webhook-delivery-worker.fullname" . }}-delayed-poller
+  labels:
+    {{- include "rag-webhook-delivery-worker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: delayed-poller
+spec:
+  replicas: {{ .Values.delayedPoller.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "rag-webhook-delivery-worker.pollerSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "rag-webhook-delivery-worker.labels" . | nindent 8 }}
+        {{- include "rag-webhook-delivery-worker.pollerSelectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: delayed-poller
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /opt/venv/bin/python
+            - -m
+            - cmd.delayed_poller.main
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.redis.auth.existingSecret }}
+                  key: {{ .Values.redis.auth.urlSecretKey }}
+            - name: STREAM_KEY
+              value: {{ .Values.redis.stream | quote }}
+            - name: RETRY_ZSET_KEY
+              value: {{ .Values.redis.retryZsetKey | quote }}
+          resources:
+            {{- toYaml .Values.delayedPoller.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+{{- end }}

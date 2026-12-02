@@ -1,0 +1,141 @@
+image:
+  repository: ghcr.io/rag-platform/rag-webhook-delivery-worker
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 3
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: 2000m
+    memory: 1.5Gi
+
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+
+terminationGracePeriodSeconds: 30
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  capabilities:
+    drop:
+      - ALL
+
+# Egress DMZ node pool placement & host IMDSv2 hardening contract (ADR-005).
+# EKS/EC2 nodes in this node pool must enforce HttpTokens=required and HttpPutResponseHopLimit=1.
+egressDmz:
+  awsImdsV2:
+    httpTokens: required
+    httpPutResponseHopLimit: 1
+  nodeSelector: {}
+    # node-role.kubernetes.io/egress-dmz: "true"
+  tolerations: []
+    # - key: "dedicated"
+    #   operator: "Equal"
+    #   value: "egress-dmz"
+    #   effect: "NoSchedule"
+
+redis:
+  host: redis.redis.svc.cluster.local
+  port: 6379
+  stream: webhook:delivery:stream
+  consumerGroup: rag-webhook-delivery-workers
+  retryZsetKey: webhook:retry:zset
+  dlqStreamKey: webhook:delivery:dlq
+  auditStreamKey: webhook:audit:stream
+  # Credentials must always come from a Kubernetes Secret (never inline).
+  auth:
+    existingSecret: rag-webhook-redis-credentials
+    urlSecretKey: redis-url
+    passwordSecretKey: redis-password
+
+keda:
+  enabled: true
+  minReplicaCount: 3
+  maxReplicaCount: 24
+  pollingInterval: 10
+  cooldownPeriod: 60
+  pendingEntriesCount: "100"
+  stream: webhook:delivery:stream
+  consumerGroup: rag-webhook-delivery-workers
+
+rollout:
+  enabled: false
+  canary:
+    steps:
+      - setWeight: 10
+      - pause:
+          duration: 2m
+      - setWeight: 50
+      - pause:
+          duration: 5m
+  analysis:
+    prometheusAddress: http://prometheus-operated.monitoring.svc.cluster.local:9090
+    dlqFatalRateThreshold: 0.05
+    retryScheduledRateThreshold: 0.50
+
+delayedPoller:
+  enabled: true
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+networkPolicy:
+  enabled: true
+  dualStackIPv6: true
+  dns:
+    namespaceSelector:
+      kubernetes.io/metadata.name: kube-system
+    podSelector:
+      k8s-app: kube-dns
+    port: 53
+  redis:
+    namespaceSelector:
+      kubernetes.io/metadata.name: redis
+    podSelector:
+      app.kubernetes.io/name: redis
+    port: 6379
+    cidrs: []
+  telemetryAudit:
+    namespaceSelector:
+      kubernetes.io/metadata.name: observability
+    podSelector:
+      app.kubernetes.io/name: rag-telemetry-audit-daemon
+    port: 4317
+    cidrs: []
+  prometheus:
+    namespaceSelector:
+      kubernetes.io/metadata.name: monitoring
+    podSelector:
+      app.kubernetes.io/name: prometheus
+  publicNatExceptCidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 169.254.0.0/16
+    - 100.64.0.0/10
+  publicNatExceptIPv6Cidrs:
+    - fc00::/7
+    - fe80::/10
+    - ::1/128

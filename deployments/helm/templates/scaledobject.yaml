@@ -1,0 +1,31 @@
+{{- if .Values.keda.enabled }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "rag-webhook-delivery-worker.fullname" . }}
+  labels:
+    {{- include "rag-webhook-delivery-worker.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    {{- if .Values.rollout.enabled }}
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    {{- else }}
+    apiVersion: apps/v1
+    kind: Deployment
+    {{- end }}
+    name: {{ include "rag-webhook-delivery-worker.fullname" . }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ .Values.keda.minReplicaCount }}
+  maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: "{{ .Values.redis.host }}:{{ .Values.redis.port }}"
+        stream: {{ .Values.keda.stream | quote }}
+        consumerGroup: {{ .Values.keda.consumerGroup | quote }}
+        pendingEntriesCount: {{ .Values.keda.pendingEntriesCount | quote }}
+      authenticationRef:
+        name: {{ include "rag-webhook-delivery-worker.fullname" . }}-redis-auth
+{{- end }}

@@ -204,3 +204,27 @@ jobs:
           else
             echo "No integration tests yet (Phase 0); skipping."
           fi
+
+      - name: Run Chaos, Slowloris & Soak Tests
+        run: |
+          if [ -d test/chaos ]; then
+            pytest test/chaos -v
+          else
+            echo "No chaos tests yet; skipping."
+          fi
+
+  helm-lint:
+    name: Helm Lint & Template Render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and render Helm chart
+        run: |
+          helm lint deployments/helm
+          helm template rag-webhook deployments/helm --set rollout.enabled=false >/dev/null
+          helm template rag-webhook deployments/helm --set rollout.enabled=true >/dev/null
