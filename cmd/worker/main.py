@@ -71,6 +71,16 @@ class WorkerState:
     draining: bool = False
 
 
+@dataclass(slots=True)
+class _PendingOutcome:
+    """In-memory outbox entry separating HTTP dispatch from retry/DLQ/audit recovery."""
+
+    result: DeliveryResult
+    route: str
+    retry_scheduled: bool = False
+    backoff_delay: float = 0.0
+
+
 class WebhookDeliveryHandler:
     """Orchestrates bulkhead, signing, pinned dispatch, and retry/DLQ routing."""
 
@@ -92,6 +102,7 @@ class WebhookDeliveryHandler:
         self._dlq_publisher = dlq_publisher
         self._max_retries = max_retries
         self._clock = clock
+        self._pending_outbox: dict[str, _PendingOutcome] = {}
 
     async def _execute_attempt(self, task: DeliveryTask) -> ClassificationResult:
         try:
@@ -124,7 +135,7 @@ class WebhookDeliveryHandler:
         except Exception as exc:
             return classify_exception(exc)
 
-    async def handle(self, task: DeliveryTask) -> DeliveryResult:
+    async def handle(self, task: DeliveryTask, *, entry_id: str | None = None) -> DeliveryResult:
         """Execute a single ``DeliveryTask`` and route to audit, ZSET retry, or DLQ."""
         with _tracer.start_as_current_span("webhook.deliver") as span:
             span.set_attribute("delivery_id", task.delivery_id)
@@ -132,115 +143,166 @@ class WebhookDeliveryHandler:
             span.set_attribute("attempt", task.attempt)
             span.set_attribute("event_type", task.event_type)
 
-            try:
-                outcome = await self._execute_attempt(task)
-            except TenantBulkheadError as exc:
-                now_epoch = self._clock()
-                _, delay_s, _ = await self._retry_scheduler.reschedule_throttled(task)
-                WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="retry_scheduled").inc()
-                result = DeliveryResult(
-                    delivery_id=task.delivery_id,
-                    tenant_id=task.tenant_id,
-                    event_type=task.event_type,
-                    status="retry_scheduled",
-                    http_status=None,
-                    failure_reason=exc.reason,
-                    attempt=task.attempt,
-                    timestamp_epoch=now_epoch,
-                    trace_id=task.trace_id,
-                )
-                await self._dlq_publisher.publish_audit(result)
+            attempt_start = time.monotonic()
+            pending = self._pending_outbox.get(entry_id) if entry_id is not None else None
+
+            if pending is None:
+                try:
+                    outcome = await self._execute_attempt(task)
+                except TenantBulkheadError as exc:
+                    now_epoch = self._clock()
+                    WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="retry_scheduled").inc()
+                    pending = _PendingOutcome(
+                        result=DeliveryResult(
+                            delivery_id=task.delivery_id,
+                            tenant_id=task.tenant_id,
+                            event_type=task.event_type,
+                            status="retry_scheduled",
+                            http_status=None,
+                            failure_reason=exc.reason,
+                            attempt=task.attempt,
+                            timestamp_epoch=now_epoch,
+                            trace_id=task.trace_id,
+                        ),
+                        route="throttled",
+                    )
+                else:
+                    now_epoch = self._clock()
+                    effective_max_retries = (
+                        min(task.max_retries, self._max_retries)
+                        if self._max_retries is not None
+                        else task.max_retries
+                    )
+                    if outcome.status == "success":
+                        WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="success").inc()
+                        pending = _PendingOutcome(
+                            result=DeliveryResult(
+                                delivery_id=task.delivery_id,
+                                tenant_id=task.tenant_id,
+                                event_type=task.event_type,
+                                status="success",
+                                http_status=outcome.http_status,
+                                failure_reason=None,
+                                attempt=task.attempt,
+                                timestamp_epoch=now_epoch,
+                                trace_id=task.trace_id,
+                            ),
+                            route="success",
+                        )
+                    elif (
+                        outcome.status == "retry_scheduled" and task.attempt < effective_max_retries
+                    ):
+                        WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="retry_scheduled").inc()
+                        pending = _PendingOutcome(
+                            result=DeliveryResult(
+                                delivery_id=task.delivery_id,
+                                tenant_id=task.tenant_id,
+                                event_type=task.event_type,
+                                status="retry_scheduled",
+                                http_status=outcome.http_status,
+                                failure_reason=outcome.failure_reason,
+                                attempt=task.attempt,
+                                timestamp_epoch=now_epoch,
+                                trace_id=task.trace_id,
+                            ),
+                            route="retry_scheduled",
+                        )
+                    else:
+                        failure_reason = (
+                            "max_retries_exceeded"
+                            if outcome.status == "retry_scheduled"
+                            else outcome.failure_reason
+                        )
+                        WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="dlq_fatal").inc()
+                        pending = _PendingOutcome(
+                            result=DeliveryResult(
+                                delivery_id=task.delivery_id,
+                                tenant_id=task.tenant_id,
+                                event_type=task.event_type,
+                                status="dlq_fatal",
+                                http_status=outcome.http_status,
+                                failure_reason=failure_reason,
+                                attempt=task.attempt,
+                                timestamp_epoch=now_epoch,
+                                trace_id=task.trace_id,
+                            ),
+                            route="dlq_fatal",
+                        )
+
+                if entry_id is not None:
+                    self._pending_outbox[entry_id] = pending
+
+            if pending.route == "throttled":
+                if not pending.retry_scheduled:
+                    _, delay_s, _ = await self._retry_scheduler.reschedule_throttled(task)
+                    pending.backoff_delay = delay_s
+                    pending.retry_scheduled = True
+                await self._dlq_publisher.publish_audit(pending.result)
                 logger.info(
                     "webhook_throttled_rescheduled",
                     delivery_id=task.delivery_id,
                     tenant_id=task.tenant_id,
                     trace_id=task.trace_id,
                     attempt=task.attempt,
-                    failure_reason=exc.reason,
-                    backoff_delay_seconds=round(delay_s, 3),
+                    failure_reason=pending.result.failure_reason,
+                    backoff_delay_seconds=round(pending.backoff_delay, 3),
                 )
-                return result
+                if entry_id is not None:
+                    self._pending_outbox.pop(entry_id, None)
+                return pending.result
 
-            now_epoch = self._clock()
+            if pending.route == "success":
+                await self._dlq_publisher.publish_audit(pending.result)
+                if entry_id is not None:
+                    self._pending_outbox.pop(entry_id, None)
+                return pending.result
 
-            if outcome.status == "success":
-                WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="success").inc()
-                result = DeliveryResult(
-                    delivery_id=task.delivery_id,
-                    tenant_id=task.tenant_id,
-                    event_type=task.event_type,
-                    status="success",
-                    http_status=outcome.http_status,
-                    failure_reason=None,
-                    attempt=task.attempt,
-                    timestamp_epoch=now_epoch,
-                    trace_id=task.trace_id,
-                )
-                await self._dlq_publisher.publish_audit(result)
-                return result
-
-            effective_max_retries = (
-                min(task.max_retries, self._max_retries)
-                if self._max_retries is not None
-                else task.max_retries
-            )
-            if outcome.status == "retry_scheduled" and task.attempt < effective_max_retries:
-                updated_task, backoff_delay, _retry_at = await self._retry_scheduler.schedule_retry(
-                    task
-                )
-                WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="retry_scheduled").inc()
-                result = DeliveryResult(
-                    delivery_id=task.delivery_id,
-                    tenant_id=task.tenant_id,
-                    event_type=task.event_type,
-                    status="retry_scheduled",
-                    http_status=outcome.http_status,
-                    failure_reason=outcome.failure_reason,
-                    attempt=updated_task.attempt,
-                    timestamp_epoch=now_epoch,
-                    trace_id=task.trace_id,
-                )
-                await self._dlq_publisher.publish_audit(result)
+            if pending.route == "retry_scheduled":
+                if not pending.retry_scheduled:
+                    (
+                        updated_task,
+                        backoff_delay,
+                        _retry_at,
+                    ) = await self._retry_scheduler.schedule_retry(task)
+                    pending.result = pending.result.model_copy(
+                        update={"attempt": updated_task.attempt}
+                    )
+                    pending.backoff_delay = backoff_delay
+                    pending.retry_scheduled = True
+                await self._dlq_publisher.publish_audit(pending.result)
                 logger.info(
                     "webhook_retry_scheduled",
                     delivery_id=task.delivery_id,
                     tenant_id=task.tenant_id,
                     trace_id=task.trace_id,
-                    attempt=updated_task.attempt,
-                    http_status=outcome.http_status,
-                    failure_reason=outcome.failure_reason,
-                    backoff_delay_seconds=round(backoff_delay, 3),
+                    attempt=pending.result.attempt,
+                    http_status=pending.result.http_status,
+                    failure_reason=pending.result.failure_reason,
+                    backoff_delay_seconds=round(pending.backoff_delay, 3),
                 )
-                return result
+                if entry_id is not None:
+                    self._pending_outbox.pop(entry_id, None)
+                return pending.result
 
-            failure_reason = (
-                "max_retries_exceeded"
-                if outcome.status == "retry_scheduled"
-                else outcome.failure_reason
+            await self._dlq_publisher.publish_dlq(
+                pending.result,
+                task,
+                idempotency_key=entry_id,
             )
-            WEBHOOK_DELIVERY_ATTEMPTS_TOTAL.labels(status="dlq_fatal").inc()
-            result = DeliveryResult(
-                delivery_id=task.delivery_id,
-                tenant_id=task.tenant_id,
-                event_type=task.event_type,
-                status="dlq_fatal",
-                http_status=outcome.http_status,
-                failure_reason=failure_reason,
-                attempt=task.attempt,
-                timestamp_epoch=now_epoch,
-                trace_id=task.trace_id,
-            )
-            await self._dlq_publisher.publish_dlq(result, task)
+            duration_ms = round((time.monotonic() - attempt_start) * 1000.0, 2)
             logger.warning(
                 "webhook_routed_to_dlq",
                 delivery_id=task.delivery_id,
                 tenant_id=task.tenant_id,
                 trace_id=task.trace_id,
                 attempt=task.attempt,
-                http_status=outcome.http_status,
-                failure_reason=failure_reason,
+                status_code=pending.result.http_status,
+                failure_reason=pending.result.failure_reason,
+                duration_ms=duration_ms,
             )
-            return result
+            if entry_id is not None:
+                self._pending_outbox.pop(entry_id, None)
+            return pending.result
 
 
 def create_operational_app(
@@ -272,6 +334,8 @@ def create_operational_app(
                 status_code=503,
                 content={"status": "not_ready", "checks": {"redis": "error"}},
             )
+        if state.draining:
+            return JSONResponse(status_code=503, content={"status": "draining"})
         return JSONResponse(
             status_code=200,
             content={"status": "ready", "checks": {"redis": "ok"}},
@@ -386,6 +450,7 @@ async def run_worker(settings: Settings | None = None) -> None:
         http_port=cfg.HTTP_PORT,
     )
 
+    task_results: list[Any] = []
     try:
         async with client_pool:
             consumer_task = asyncio.create_task(consumer.run(stop_event))
@@ -398,13 +463,25 @@ async def run_worker(settings: Settings | None = None) -> None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(consumer.drain(), timeout=cfg.SHUTDOWN_DRAIN_SECONDS)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    asyncio.gather(consumer_task, server_task, return_exceptions=True),
-                    timeout=cfg.SHUTDOWN_DRAIN_SECONDS,
+                task_results = list(
+                    await asyncio.wait_for(
+                        asyncio.gather(consumer_task, server_task, return_exceptions=True),
+                        timeout=cfg.SHUTDOWN_DRAIN_SECONDS,
+                    )
                 )
+            if not task_results:
+                for child_task in (consumer_task, server_task):
+                    if child_task.done() and not child_task.cancelled():
+                        exc = child_task.exception()
+                        if exc is not None:
+                            task_results.append(exc)
     finally:
         await redis_client.aclose()
         logger.info("webhook_worker_stopped")
+
+    for res in task_results:
+        if isinstance(res, BaseException) and not isinstance(res, asyncio.CancelledError):
+            raise res
 
 
 def main() -> None:

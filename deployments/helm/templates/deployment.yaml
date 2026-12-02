@@ -21,7 +21,7 @@ spec:
         {{- include "rag-webhook-delivery-worker.workerSelectorLabels" . | nindent 8 }}
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: {{ .Values.service.port | quote }}
+        prometheus.io/port: {{ .Values.service.targetPort | quote }}
         prometheus.io/path: "/metrics"
         egress-dmz.security/imdsv2-http-tokens: {{ .Values.egressDmz.awsImdsV2.httpTokens | quote }}
         egress-dmz.security/imdsv2-hop-limit: {{ .Values.egressDmz.awsImdsV2.httpPutResponseHopLimit | quote }}
@@ -63,6 +63,12 @@ spec:
               value: {{ .Values.redis.dlqStreamKey | quote }}
             - name: AUDIT_STREAM_KEY
               value: {{ .Values.redis.auditStreamKey | quote }}
+            - name: HTTP_PORT
+              value: {{ .Values.service.targetPort | quote }}
+            {{- if .Values.signingSecrets.existingSecret }}
+            - name: SIGNING_SECRETS_PATH
+              value: {{ .Values.signingSecrets.mountPath | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -82,10 +88,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.signingSecrets.existingSecret }}
+            - name: signing-secrets
+              mountPath: {{ .Values.signingSecrets.mountPath }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             medium: Memory
+        {{- if .Values.signingSecrets.existingSecret }}
+        - name: signing-secrets
+          secret:
+            secretName: {{ .Values.signingSecrets.existingSecret }}
+        {{- end }}
 {{- end }}
 {{- if .Values.delayedPoller.enabled }}
 ---
@@ -135,8 +151,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.signingSecrets.existingSecret }}
+            - name: signing-secrets
+              mountPath: {{ .Values.signingSecrets.mountPath }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             medium: Memory
+        {{- if .Values.signingSecrets.existingSecret }}
+        - name: signing-secrets
+          secret:
+            secretName: {{ .Values.signingSecrets.existingSecret }}
+        {{- end }}
 {{- end }}

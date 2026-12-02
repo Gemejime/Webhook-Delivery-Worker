@@ -6,7 +6,7 @@ import httpx
 
 from api.schema.delivery_result import DeliveryStatus
 from internal.consumer.tenant_bucket import TenantBulkheadError
-from internal.security.dns_resolver import DNSResolutionError
+from internal.security.dns_resolver import DNSResolutionError, DNSTimeoutError
 from internal.security.ip_filter import SSRFBlockedError
 from internal.security.signer import SecretNotFoundError
 from internal.transport.response_guard import ResponseBombError
@@ -88,6 +88,9 @@ def classify_exception(exc: BaseException) -> ClassificationResult:
 
     if isinstance(exc, TenantBulkheadError):
         return ClassificationResult(status="retry_scheduled", failure_reason=exc.reason)
+
+    if isinstance(exc, DNSTimeoutError):
+        return ClassificationResult(status="retry_scheduled", failure_reason="dns_timeout")
 
     if isinstance(exc, DNSResolutionError):
         return ClassificationResult(status="dlq_fatal", failure_reason="ssrf_blocked")

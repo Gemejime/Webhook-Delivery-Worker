@@ -25,6 +25,10 @@ class DNSResolutionError(RuntimeError):
     """Raised when DNS resolution fails or returns no usable records."""
 
 
+class DNSTimeoutError(DNSResolutionError):
+    """Raised when DNS resolution times out."""
+
+
 def _extract_ip_literal(hostname: str) -> str | None:
     cleaned = hostname.strip()
     if cleaned.startswith("[") and cleaned.endswith("]"):
@@ -97,7 +101,7 @@ class SafeDNSResolver:
 
         if not raw_ips:
             if errors and all(isinstance(err, TimeoutError) for err in errors):
-                raise DNSResolutionError(f"DNS resolution timed out for {cleaned}")
+                raise DNSTimeoutError(f"DNS resolution timed out for {cleaned}")
             raise DNSResolutionError(f"No A/AAAA records resolved for {cleaned}")
 
         validated_ips: list[str] = []

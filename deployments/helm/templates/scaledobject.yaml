@@ -25,7 +25,7 @@ spec:
         address: "{{ .Values.redis.host }}:{{ .Values.redis.port }}"
         stream: {{ .Values.keda.stream | quote }}
         consumerGroup: {{ .Values.keda.consumerGroup | quote }}
-        pendingEntriesCount: {{ .Values.keda.pendingEntriesCount | quote }}
+        lagCount: {{ .Values.keda.lagCount | quote }}
       authenticationRef:
         name: {{ include "rag-webhook-delivery-worker.fullname" . }}-redis-auth
 {{- end }}

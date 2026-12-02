@@ -14,7 +14,8 @@ COPY api/ ./api/
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-RUN /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+RUN touch cmd/__init__.py \
+    && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
     && /opt/venv/bin/pip install --no-cache-dir .
 
 
@@ -34,7 +35,8 @@ COPY internal/ ./internal/
 
 # Create non-root UID/GID 65532, set ownership, and strip shells/package managers
 # so the runtime image contains zero shell utilities.
-RUN groupadd --gid 65532 nonroot \
+RUN touch /app/cmd/__init__.py \
+    && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --shell /usr/sbin/nologin --no-create-home nonroot \
     && chown -R 65532:65532 /app /opt/venv \
     && rm -rf /var/lib/apt/lists/* \

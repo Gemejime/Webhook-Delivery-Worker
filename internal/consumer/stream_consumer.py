@@ -1,6 +1,7 @@
 """Async Redis Streams consumer with bounded concurrent task dispatch."""
 
 import asyncio
+import inspect
 import json
 import time
 from collections.abc import Awaitable
@@ -85,6 +86,7 @@ class StreamConsumer:
         block_ms: int = 1000,
         max_concurrent_dispatches: int = 2500,
         max_pending_recoveries: int = 3,
+        ack_exhausted_backoff_seconds: float = 0.05,
     ) -> None:
         if read_count < 1:
             raise ValueError("read_count must be >= 1")
@@ -95,6 +97,10 @@ class StreamConsumer:
 
         self._redis = redis_client
         self._handler = handler
+        sig = inspect.signature(handler.handle)
+        self._handler_accepts_entry_id = "entry_id" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
         self._stream_key = stream_key
         self._consumer_group = consumer_group
         self._consumer_name = consumer_name
@@ -102,12 +108,14 @@ class StreamConsumer:
         self._block_ms = block_ms
         self._max_concurrent_dispatches = max_concurrent_dispatches
         self._max_pending_recoveries = max_pending_recoveries
+        self._ack_exhausted_backoff_seconds = ack_exhausted_backoff_seconds
         self._concurrency_sem = asyncio.Semaphore(max_concurrent_dispatches)
         self._inflight_tasks: set[asyncio.Task[None]] = set()
         self._inflight_ids: set[str] = set()
         self._completed_unacked: set[str] = set()
         self._recovery_attempts: dict[str, int] = {}
         self._recover_pending = True
+        self._pending_cursor: str = "0"
 
     async def ensure_consumer_group(self) -> None:
         """Create the Redis Stream consumer group if it does not already exist."""
@@ -138,6 +146,7 @@ class StreamConsumer:
             self._recovery_attempts[message_id] = attempts
             self._completed_unacked.add(message_id)
             self._recover_pending = True
+            self._pending_cursor = "0"
             logger.error(
                 "stream_ack_failed",
                 message_id=message_id,
@@ -152,8 +161,13 @@ class StreamConsumer:
                     delivery_id=delivery_id,
                     recovery_attempts=attempts,
                 )
-                self._completed_unacked.discard(message_id)
-                self._recovery_attempts.pop(message_id, None)
+                if self._ack_exhausted_backoff_seconds > 0.0:
+                    delay = min(
+                        self._ack_exhausted_backoff_seconds
+                        * (2 ** min(attempts - self._max_pending_recoveries - 1, 5)),
+                        5.0,
+                    )
+                    await asyncio.sleep(delay)
             return False
 
     async def _process_message(self, message_id: str, raw_fields: dict[Any, Any]) -> None:
@@ -174,7 +188,10 @@ class StreamConsumer:
             return
 
         try:
-            result = await self._handler.handle(task)
+            if self._handler_accepts_entry_id:
+                result = await self._handler.handle(task, entry_id=message_id)  # type: ignore[call-arg]
+            else:
+                result = await self._handler.handle(task)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -182,6 +199,7 @@ class StreamConsumer:
             attempts = self._recovery_attempts.get(message_id, 0) + 1
             self._recovery_attempts[message_id] = attempts
             self._recover_pending = True
+            self._pending_cursor = "0"
             logger.error(
                 "stream_dispatch_unhandled_error",
                 message_id=message_id,
@@ -200,8 +218,13 @@ class StreamConsumer:
                     delivery_id=task.delivery_id,
                     recovery_attempts=attempts,
                 )
-                self._recovery_attempts.pop(message_id, None)
-                await self._ack_with_recovery(message_id, delivery_id=task.delivery_id)
+                if self._ack_exhausted_backoff_seconds > 0.0:
+                    delay = min(
+                        self._ack_exhausted_backoff_seconds
+                        * (2 ** min(attempts - self._max_pending_recoveries - 1, 5)),
+                        5.0,
+                    )
+                    await asyncio.sleep(delay)
             return
 
         acked = await self._ack_with_recovery(message_id, delivery_id=task.delivery_id)
@@ -258,12 +281,25 @@ class StreamConsumer:
                 response = await self._redis.xreadgroup(
                     groupname=self._consumer_group,
                     consumername=self._consumer_name,
-                    streams={self._stream_key: "0"},
+                    streams={self._stream_key: self._pending_cursor},
                     count=reserved,
                 )
-                if not any(entries for _stream_name, entries in response):
+                pending_entries = [
+                    (
+                        raw_id.decode("utf-8") if isinstance(raw_id, bytes) else str(raw_id),
+                        raw_fields,
+                    )
+                    for _stream_name, entries in response
+                    for raw_id, raw_fields in entries
+                ]
+                if not pending_entries:
                     self._recover_pending = False
+                    self._pending_cursor = "0"
                     response = []
+                else:
+                    self._pending_cursor = pending_entries[-1][0]
+                    if all(msg_id in self._inflight_ids for msg_id, _ in pending_entries):
+                        response = []
 
             if not response:
                 response = await self._redis.xreadgroup(

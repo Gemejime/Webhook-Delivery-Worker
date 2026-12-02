@@ -27,7 +27,11 @@ _SAFE_ALLOWLIST_KEYS: frozenset[str] = frozenset({"signing_secret_ref"})
 
 _URL_CREDENTIAL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+)@")
 _AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
-_AUTH_HEADER_RE = re.compile(r"(?i)\b(Authorization\s*[:=]\s*)([^\s,;\"']+)")
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(?P<prefix>Authorization\s*[:=]\s*)"
+    r"(?:(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*(?P=quote)"
+    r"|[^\s,;\"'\r\n\})\]]+(?:[ \t]+[^\s,;\"'\r\n\})\]]+)*)"
+)
 _TRACEBACK_FILE_RE = re.compile(r'File "([^"]+)"')
 _INTERNAL_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s'\",)]+|/(?:app|home|Users|var|etc|opt|srv|usr|tmp)/[^\s'\",)]+)"
@@ -41,10 +45,18 @@ def _is_sensitive_key(key: str) -> bool:
     return any(fragment in lowered for fragment in _SENSITIVE_KEY_FRAGMENTS)
 
 
+def _redact_auth_header(match: re.Match[str]) -> str:
+    prefix = match.group("prefix")
+    quote = match.group("quote")
+    if quote is not None:
+        return f"{prefix}{quote}{_REDACTED}{quote}"
+    return f"{prefix}{_REDACTED}"
+
+
 def _sanitize_string(value: str) -> str:
     sanitized = _URL_CREDENTIAL_RE.sub(rf"\1{_REDACTED}@", value)
+    sanitized = _AUTH_HEADER_RE.sub(_redact_auth_header, sanitized)
     sanitized = _AUTH_SCHEME_RE.sub(rf"\1 {_REDACTED}", sanitized)
-    sanitized = _AUTH_HEADER_RE.sub(rf"\1{_REDACTED}", sanitized)
     return sanitized
 
 

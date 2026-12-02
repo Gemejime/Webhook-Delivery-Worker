@@ -54,8 +54,8 @@ class Settings(BaseSettings):
     SIGNING_SECRETS_PATH: str | None = None
 
     # Retry & exponential backoff with full jitter
-    BACKOFF_BASE_SECONDS: float = Field(default=1.0, gt=0.0)
-    BACKOFF_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
+    BACKOFF_BASE_SECONDS: float = Field(default=1.0, gt=0.0, allow_inf_nan=False)
+    BACKOFF_MAX_SECONDS: float = Field(default=60.0, gt=0.0, allow_inf_nan=False)
     MAX_RETRIES: int = Field(default=5, ge=0)
 
     # Operational HTTP server & delayed poller settings

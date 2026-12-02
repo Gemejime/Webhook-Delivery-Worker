@@ -16,15 +16,17 @@ from internal.telemetry.metrics import WEBHOOK_DELAYED_QUEUE_DEPTH
 
 logger = get_logger(__name__)
 
-# Atomically pop due retry entries in FIFO score order and re-enqueue them
-# into the primary stream in one Lua execution so a crash cannot drop tasks.
+# Pop due retry entries in ascending due-time score order (with Redis's
+# lexicographic member tie-break for equal scores) and re-enqueue them into
+# the primary stream with XADD before ZREM so an XADD failure leaves members
+# in the ZSET for a later poll.
 LUA_POP_DUE_RETRIES = """
 local items = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
 if #items > 0 then
-    redis.call('ZREM', KEYS[1], unpack(items))
     for _, item in ipairs(items) do
         redis.call('XADD', KEYS[2], '*', 'task', item)
     end
+    redis.call('ZREM', KEYS[1], unpack(items))
 end
 return #items
 """
@@ -81,8 +83,17 @@ class DelayedRetryPoller:
         )
         moved = len(raw_moved) if isinstance(raw_moved, list | tuple) else int(raw_moved or 0)
 
-        depth = await self._redis.zcard(self._zset_key)
-        WEBHOOK_DELAYED_QUEUE_DEPTH.set(depth)
+        depth: int | None = None
+        try:
+            depth = await self._redis.zcard(self._zset_key)
+            WEBHOOK_DELAYED_QUEUE_DEPTH.set(depth)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "delayed_poller_depth_refresh_failed",
+                error_type=type(exc).__name__,
+            )
 
         if moved > 0:
             logger.info(
