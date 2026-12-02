@@ -44,7 +44,7 @@ Aligned with `tasks/Production Grade Backend Concepts.pdf`:
   - Dead-Letter Stream: `webhook:delivery:dlq` storing terminal failures (`3xx`, `4xx`, SSRF rejections, or `attempt > max_retries`).
 - **Connection Pooling**:
   - `internal/transport/client_pool.py` manages async `httpx`/`httpcore` connection pools with short keepalive lifecycles (`keepalive_expiry <= 10s`) to prevent stale socket buildup across 2,500+ concurrent egress targets.
-  - Shared `redis-py` async connection pool.
+  - `internal/queue/redis_client.py` (`create_redis_client`) selects `redis.asyncio.cluster.RedisCluster` when `REDIS_CLUSTER_ADDRS` is configured (dedicated 6-node Bitnami Redis 7.2 Cluster in `egress-dmz`, see `deployments/redis.md`), or falls back to standalone `Redis.from_url(REDIS_URL)` for local development.
 - **Payload & Response Limits**:
   - Hard 64 KB streaming ceiling (`internal/transport/response_guard.py`) on all downstream HTTP responses to prevent OOM and response bombs.
 - **Resource Identification**:
@@ -69,7 +69,8 @@ Aligned with `tasks/Production Grade Backend Concepts.pdf`:
 - **Cryptographic Payload Signing**:
   - `internal/security/signer.py` computes deterministic `HMAC-SHA256` signatures (`X-Signature-256`, `X-Timestamp`, `X-Delivery-ID`) within `P99 <= 0.5 ms`.
 - **Configuration & Secrets Management**:
-  - 12-factor environment configuration; Redis credentials and signing secrets injected via secret stores (never in source control).
+  - 12-factor environment configuration: non-sensitive production settings in `.env.prod` are synced to `deployments/helm/values.yaml` via `scripts/sync_env_to_deployments.py` (enforced by `.git/hooks/pre-commit`) and rendered dynamically into `deployments/helm/templates/configmap.yaml` with `checksum/config` pod-restart annotations on `Deployment` and `Rollout`.
+  - Sensitive credentials (`REDIS_URL`, `REDIS_PASSWORD`, optional `SIGNING_SECRETS_JSON`) are injected into Kubernetes Secrets (`rag-webhook-redis-credentials`, `rag-webhook-signing-secrets`) by `.github/workflows/deploy.yml` (documented in `deployments/SECRET_MANAGEMENT.md`), never committed to source control.
 - **Secured Logging**:
   - Structured JSON logs with strict redaction of HMAC secrets, `Authorization` headers, credentials, and PII/PHI.
 
@@ -123,19 +124,36 @@ rag-webhook-delivery-worker/
 │   │   └── classifier.py               # Classifies status codes (4xx/3xx fatal vs. 5xx retryable)
 │   ├── dlq/
 │   │   └── publisher.py                # Publishes terminal failure records to DLQ stream
+│   ├── queue/
+│   │   └── redis_client.py             # Standalone Redis / RedisCluster async client factory
 │   └── telemetry/
 │       ├── metrics.py                  # Prometheus counters, response histograms, lag gauges
 │       └── tracer.py                   # OpenTelemetry tracing spans
 ├── deployments/
+│   ├── SECRET_MANAGEMENT.md            # Kubernetes Secret & GitHub Actions CD injection guide
+│   ├── redis.md                        # Dedicated Bitnami Redis 7.2 Cluster guide & runbooks
+│   ├── argocd/
+│   │   ├── application.yaml            # ArgoCD Application for worker Helm chart (egress-dmz)
+│   │   └── redis-cluster-application.yaml # ArgoCD Application for Bitnami Redis 7.2 Cluster
 │   ├── docker/
-│   │   └── Dockerfile                  # Minimal multi-stage Python distroless container
+│   │   ├── Dockerfile                  # Minimal multi-stage Python distroless container
+│   │   └── docker-compose.redis.yml    # Local standalone Bitnami Redis 7.2 with AOF
 │   └── helm/
 │       ├── Chart.yaml
-│       ├── values.yaml                 # Pod resource requests, KEDA scaling parameters
+│       ├── values.yaml                 # Pod resource requests, KEDA scaling, synced .env.prod
+│       ├── redis-cluster/
+│       │   └── values.yaml             # 6-node Bitnami Redis 7.2 Cluster values
 │       └── templates/
-│           ├── deployment.yaml
+│           ├── configmap.yaml          # Dynamic ConfigMap from .Values.env
+│           ├── deployment.yaml         # Worker & delayed-poller Deployments with checksum/config
 │           ├── networkpolicy.yaml      # Egress DMZ network policy (blocks RFC 1918)
-│           └── scaledobject.yaml       # KEDA ScaledObject driven by Redis Stream backlog
+│           ├── rollout.yaml            # Argo Rollouts canary with checksum/config
+│           ├── scaledobject.yaml       # KEDA ScaledObject driven by Redis Stream backlog
+│           └── triggerauthentication.yaml # KEDA Redis Secret auth binding
+├── scripts/
+│   ├── sync_env_to_deployments.py      # Sync/drift check between .env.prod and Helm values.yaml
+│   ├── deploy_redis_cluster.sh         # One-click Bash Redis Cluster Helm deploy & verify
+│   └── deploy_redis_cluster.ps1        # One-click PowerShell Redis Cluster Helm deploy & verify
 ├── test/
 │   ├── unit/                           # Signer tests, CIDR filter tests, backoff math
 │   ├── security/                       # DNS rebinding, dual-stack spoofing, redirect trap tests
@@ -143,7 +161,8 @@ rag-webhook-delivery-worker/
 │   └── integration/                    # Testcontainers suites (Redis, Mock Webhook Endpoints)
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                      # Lint/typecheck, security/logging audit, OpenAPI sync, tests
+│       ├── ci.yml                      # Lint/typecheck, security/logging audit, OpenAPI sync, tests
+│       └── deploy.yml                  # CD Secret injection & Helm deployment
 ├── pyproject.toml
 ├── Makefile
 └── README.md
