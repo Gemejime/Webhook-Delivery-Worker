@@ -2,16 +2,20 @@
 
 import socket
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT_ENV_FILE = _PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
     """Runtime settings for ``rag-webhook-delivery-worker``."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_ROOT_ENV_FILE, ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -60,6 +64,20 @@ class Settings(BaseSettings):
     POLLER_INTERVAL_SECONDS: float = Field(default=0.5, gt=0.0)
     POLLER_BATCH_SIZE: int = Field(default=100, ge=1, le=1000)
     SHUTDOWN_DRAIN_SECONDS: float = Field(default=15.0, gt=0.0)
+
+    @field_validator("SIGNING_SECRETS_PATH", mode="before")
+    @classmethod
+    def _empty_secrets_path_to_none(cls, value: str | None) -> str | None:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("CONSUMER_NAME", mode="before")
+    @classmethod
+    def _empty_consumer_name_to_hostname(cls, value: str | None) -> str:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return socket.gethostname()
+        return value
 
 
 @lru_cache(maxsize=1)

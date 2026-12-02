@@ -82,6 +82,7 @@ class WebhookDeliveryHandler:
         client_pool: WebhookClientPool,
         retry_scheduler: ZSetRetryScheduler,
         dlq_publisher: DLQPublisher,
+        max_retries: int | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._tenant_bucket = tenant_bucket
@@ -89,6 +90,7 @@ class WebhookDeliveryHandler:
         self._client_pool = client_pool
         self._retry_scheduler = retry_scheduler
         self._dlq_publisher = dlq_publisher
+        self._max_retries = max_retries
         self._clock = clock
 
     async def _execute_attempt(self, task: DeliveryTask) -> ClassificationResult:
@@ -177,7 +179,12 @@ class WebhookDeliveryHandler:
                 await self._dlq_publisher.publish_audit(result)
                 return result
 
-            if outcome.status == "retry_scheduled" and task.attempt < task.max_retries:
+            effective_max_retries = (
+                min(task.max_retries, self._max_retries)
+                if self._max_retries is not None
+                else task.max_retries
+            )
+            if outcome.status == "retry_scheduled" and task.attempt < effective_max_retries:
                 updated_task, backoff_delay, _retry_at = await self._retry_scheduler.schedule_retry(
                     task
                 )
@@ -337,6 +344,7 @@ async def run_worker(settings: Settings | None = None) -> None:
         client_pool=client_pool,
         retry_scheduler=retry_scheduler,
         dlq_publisher=dlq_publisher,
+        max_retries=cfg.MAX_RETRIES,
     )
     consumer = StreamConsumer(
         redis_client=redis_client,
