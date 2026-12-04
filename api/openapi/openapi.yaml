@@ -1,0 +1,236 @@
+openapi: 3.1.0
+info:
+  title: RAG Webhook Delivery Worker API
+  version: 0.1.0
+  description: >
+    Internal operational HTTP endpoints and data contracts for the
+    rag-webhook-delivery-worker egress DMZ microservice.
+servers:
+  - url: http://localhost:8080
+    description: Internal Kubernetes pod probe and Prometheus scrape port
+paths:
+  /healthz:
+    get:
+      summary: Kubernetes Liveness Probe
+      description: Verifies event-loop responsiveness.
+      operationId: getHealthz
+      responses:
+        "200":
+          description: Worker event loop is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthzResponse"
+  /ready:
+    get:
+      summary: Kubernetes Readiness Probe
+      description: Checks Redis 7.2 connectivity and graceful drain state.
+      operationId: getReady
+      responses:
+        "200":
+          description: Worker is ready to consume tasks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadyResponse"
+        "503":
+          description: Worker is draining or Redis is unreachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotReadyResponse"
+  /metrics:
+    get:
+      summary: Prometheus Metrics Scrape Endpoint
+      description: Exposes Prometheus metrics in exposition text format.
+      operationId: getMetrics
+      responses:
+        "200":
+          description: Prometheus metrics payload
+          content:
+            text/plain:
+              schema:
+                type: string
+  /openapi.yaml:
+    get:
+      summary: Raw OpenAPI 3.1 YAML Specification
+      description: Serves the OpenAPI 3.1.0 YAML contract.
+      operationId: getOpenapiYaml
+      responses:
+        "200":
+          description: OpenAPI 3.1.0 YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /docs:
+    get:
+      summary: Interactive API Documentation
+      description: Serves Swagger UI for internal operational endpoints.
+      operationId: getDocs
+      responses:
+        "200":
+          description: HTML documentation page
+          content:
+            text/html:
+              schema:
+                type: string
+components:
+  schemas:
+    HealthzResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - alive
+    ReadyResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - checks
+      properties:
+        status:
+          type: string
+          enum:
+            - ready
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+          required:
+            - redis
+          properties:
+            redis:
+              type: string
+              enum:
+                - ok
+    NotReadyResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - draining
+            - not_ready
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+    DeliveryTask:
+      type: object
+      additionalProperties: false
+      required:
+        - delivery_id
+        - tenant_id
+        - target_url
+        - event_type
+        - payload
+        - signing_secret_ref
+        - trace_id
+      properties:
+        delivery_id:
+          type: string
+          minLength: 1
+          description: Unique identifier for idempotency and audit correlation.
+        tenant_id:
+          type: string
+          minLength: 1
+          description: Tenant namespace identifier used for local token-bucket bulkheads.
+        target_url:
+          type: string
+          format: uri
+          description: Destination HTTPS/HTTP webhook URL (resolved and IP-pinned pre-flight).
+        event_type:
+          type: string
+          minLength: 1
+          description: RAG pipeline milestone event name.
+        payload:
+          type: object
+          additionalProperties: true
+          description: JSON webhook body serialized deterministically (sorted keys, compact separators) for HMAC-SHA256 signing.
+        signing_secret_ref:
+          type: string
+          minLength: 1
+          description: Reference key to resolve the tenant HMAC secret from preloaded local/in-memory secret storage.
+        attempt:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Current delivery attempt counter (0 on initial delivery).
+        max_retries:
+          type: integer
+          minimum: 0
+          default: 5
+          description: Maximum retry attempts before DLQ routing.
+        trace_id:
+          type: string
+          minLength: 1
+          description: OpenTelemetry correlation trace ID.
+    DeliveryResult:
+      type: object
+      additionalProperties: false
+      required:
+        - delivery_id
+        - tenant_id
+        - event_type
+        - status
+        - attempt
+        - timestamp_epoch
+        - trace_id
+      properties:
+        delivery_id:
+          type: string
+          minLength: 1
+          description: Correlation ID from DeliveryTask.
+        tenant_id:
+          type: string
+          minLength: 1
+          description: Tenant identifier.
+        event_type:
+          type: string
+          minLength: 1
+          description: Pipeline milestone event name.
+        status:
+          type: string
+          enum:
+            - success
+            - retry_scheduled
+            - dlq_fatal
+          description: Outcome classification.
+        http_status:
+          type:
+            - integer
+            - "null"
+          minimum: 100
+          maximum: 599
+          description: Downstream HTTP status code if an HTTP response was received.
+        failure_reason:
+          type:
+            - string
+            - "null"
+          description: >
+            Sanitized failure category (ssrf_blocked, dns_resolution_failed,
+            response_bomb_64kb, redirect_blocked_3xx, http_4xx_fatal,
+            secret_not_found, max_retries_exceeded, http_408_timeout,
+            http_429_rate_limited, http_5xx, dns_timeout, network_timeout,
+            transport_error, tenant_rate_limited, tenant_max_inflight).
+        attempt:
+          type: integer
+          minimum: 0
+          description: Attempt number at outcome or termination.
+        timestamp_epoch:
+          type: number
+          minimum: 0
+          description: Unix epoch timestamp of outcome.
+        trace_id:
+          type: string
+          minLength: 1
+          description: OpenTelemetry correlation trace ID.

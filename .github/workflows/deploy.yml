@@ -1,0 +1,138 @@
+name: CD - Deploy rag-webhook-delivery-worker
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target deployment environment
+        required: true
+        default: production
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Container image tag to deploy (defaults to commit SHA)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Inject Secrets & Deploy via Helm
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'production' }}
+    env:
+      KUBE_NAMESPACE: rag-webhook-delivery
+      HELM_RELEASE: rag-webhook-delivery-worker
+      REDIS_SECRET_NAME: rag-webhook-redis-credentials
+      SIGNING_SECRET_NAME: rag-webhook-signing-secrets
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Configure kubeconfig from GitHub Secret
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          if [ -z "$KUBE_CONFIG_B64" ]; then
+            echo "::error::KUBE_CONFIG secret is not set for environment ${{ inputs.environment || 'production' }}."
+            exit 1
+          fi
+          mkdir -p "$HOME/.kube"
+          printf '%s' "$KUBE_CONFIG_B64" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+
+      - name: Ensure target namespace exists
+        run: |
+          kubectl create namespace "$KUBE_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Inject Redis credentials Kubernetes Secret
+        id: redis_secrets
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
+        run: |
+          if [ -z "$REDIS_URL" ] || [ -z "$REDIS_PASSWORD" ]; then
+            echo "::error::REDIS_URL and REDIS_PASSWORD secrets must be configured."
+            exit 1
+          fi
+          REDIS_SECRET_HASH=$(printf '%s\0%s' "$REDIS_URL" "$REDIS_PASSWORD" | sha256sum | cut -c1-12)
+          VERSIONED_REDIS_SECRET_NAME="${REDIS_SECRET_NAME}-${REDIS_SECRET_HASH}"
+          kubectl create secret generic "$VERSIONED_REDIS_SECRET_NAME" \
+            --namespace "$KUBE_NAMESPACE" \
+            --from-literal=redis-url="$REDIS_URL" \
+            --from-literal=redis-password="$REDIS_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          echo "name=${VERSIONED_REDIS_SECRET_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Inject optional HMAC signing secrets Kubernetes Secret
+        id: signing_secrets
+        env:
+          SIGNING_SECRETS_JSON: ${{ secrets.SIGNING_SECRETS_JSON }}
+        run: |
+          if [ -n "$SIGNING_SECRETS_JSON" ]; then
+            TMP_DIR=$(mktemp -d)
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            TMP_DIR="$TMP_DIR" python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          raw = json.loads(os.environ["SIGNING_SECRETS_JSON"])
+          if not isinstance(raw, dict):
+              raise SystemExit("SIGNING_SECRETS_JSON must be a JSON object")
+          out_dir = Path(os.environ["TMP_DIR"])
+          for ref, val in raw.items():
+              if not isinstance(ref, str) or not isinstance(val, str):
+                  raise SystemExit("SIGNING_SECRETS_JSON entries must be string key/value pairs")
+              if not ref or ref.startswith(".") or "/" in ref or "\\" in ref:
+                  raise SystemExit(f"Invalid signing secret reference name: {ref!r}")
+              if val.endswith(("\r", "\n")):
+                  raise SystemExit(
+                      f"Signing secret for {ref!r} must not have trailing CR/LF characters"
+                  )
+              (out_dir / ref).write_bytes(val.encode("utf-8"))
+          PY
+            kubectl create secret generic "$SIGNING_SECRET_NAME" \
+              --namespace "$KUBE_NAMESPACE" \
+              --from-file="$TMP_DIR" \
+              --dry-run=client -o yaml | kubectl apply -f -
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy Helm chart
+        run: |
+          IMAGE_TAG="${{ inputs.image_tag || github.sha }}"
+          HELM_ARGS=(
+            upgrade --install "$HELM_RELEASE" deployments/helm
+            --namespace "$KUBE_NAMESPACE"
+            --create-namespace
+            --atomic
+            --timeout 5m
+            --set "image.tag=${IMAGE_TAG}"
+            --set "redis.auth.existingSecret=${{ steps.redis_secrets.outputs.name }}"
+          )
+          if [ "${{ steps.signing_secrets.outputs.enabled }}" = "true" ]; then
+            HELM_ARGS+=(--set "signingSecrets.existingSecret=${SIGNING_SECRET_NAME}")
+          fi
+          helm "${HELM_ARGS[@]}"
+
+      - name: Clean up kubeconfig
+        if: always()
+        run: |
+          rm -f "$HOME/.kube/config"

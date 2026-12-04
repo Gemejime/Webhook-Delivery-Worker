@@ -1,0 +1,38 @@
+{{- if .Values.rollout.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "rag-webhook-delivery-worker.fullname" . }}-canary-analysis
+  labels:
+    {{- include "rag-webhook-delivery-worker.labels" . | nindent 4 }}
+spec:
+  args:
+    - name: namespace
+    - name: release
+    - name: canary-hash
+  metrics:
+    # Note: Pod/revision filtering relies on Prometheus Kubernetes service-discovery
+    # relabeling because the application counter only emits the `status` label.
+    - name: dlq-fatal-rate
+      interval: 30s
+      failureLimit: 1
+      successCondition: "len(result) > 0 && result[0] <= {{ .Values.rollout.analysis.dlqFatalRateThreshold }}"
+      failureCondition: "len(result) == 0 || result[0] > {{ .Values.rollout.analysis.dlqFatalRateThreshold }}"
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress }}
+          query: |
+            sum(rate(webhook_delivery_attempts_total{status="dlq_fatal",namespace="{{ "{{" }}args.namespace{{ "}}" }}",app_kubernetes_io_instance="{{ "{{" }}args.release{{ "}}" }}",rollouts_pod_template_hash="{{ "{{" }}args.canary-hash{{ "}}" }}"}[2m]))
+            or (0 * sum(up{namespace="{{ "{{" }}args.namespace{{ "}}" }}",app_kubernetes_io_instance="{{ "{{" }}args.release{{ "}}" }}",rollouts_pod_template_hash="{{ "{{" }}args.canary-hash{{ "}}" }}"} == 1))
+    - name: retry-scheduled-rate
+      interval: 30s
+      failureLimit: 2
+      successCondition: "len(result) > 0 && result[0] <= {{ .Values.rollout.analysis.retryScheduledRateThreshold }}"
+      failureCondition: "len(result) == 0 || result[0] > {{ .Values.rollout.analysis.retryScheduledRateThreshold }}"
+      provider:
+        prometheus:
+          address: {{ .Values.rollout.analysis.prometheusAddress }}
+          query: |
+            sum(rate(webhook_delivery_attempts_total{status="retry_scheduled",namespace="{{ "{{" }}args.namespace{{ "}}" }}",app_kubernetes_io_instance="{{ "{{" }}args.release{{ "}}" }}",rollouts_pod_template_hash="{{ "{{" }}args.canary-hash{{ "}}" }}"}[2m]))
+            or (0 * sum(up{namespace="{{ "{{" }}args.namespace{{ "}}" }}",app_kubernetes_io_instance="{{ "{{" }}args.release{{ "}}" }}",rollouts_pod_template_hash="{{ "{{" }}args.canary-hash{{ "}}" }}"} == 1))
+{{- end }}

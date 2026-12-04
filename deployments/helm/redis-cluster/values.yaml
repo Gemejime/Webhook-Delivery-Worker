@@ -1,0 +1,58 @@
+# Bitnami Redis 7.2 Cluster Helm values for rag-webhook-delivery-worker
+# Chart: bitnami/redis-cluster (v11.x)
+
+fullnameOverride: "rag-webhook-delivery-worker-redis"
+
+existingSecret: "rag-webhook-redis-credentials"
+existingSecretPasswordKey: "redis-password"
+
+image:
+  registry: docker.io
+  repository: bitnami/redis-cluster
+  tag: 7.2-debian-12
+  pullPolicy: IfNotPresent
+
+cluster:
+  init: true
+  nodes: 6
+  replicas: 1
+  update:
+    addNodes: false
+    currentNumberOfNodes: 6
+
+usePassword: true
+
+redis:
+  podAntiAffinityPreset: soft
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  configmap: |-
+    appendonly yes
+    appendfsync everysec
+    save 900 1
+    save 300 10
+    save 60 10000
+
+persistence:
+  enabled: true
+  size: 5Gi
+
+metrics:
+  enabled: true
+  containerPorts:
+    metrics: 9121
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9121"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 150m
+      memory: 128Mi

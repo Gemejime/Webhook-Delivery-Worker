@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rag-webhook-delivery-worker
+description: Horizontally autoscaling egress DMZ microservice for SSRF-hardened outbound webhook delivery.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
