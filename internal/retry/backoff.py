@@ -24,7 +24,10 @@ def compute_backoff_delay(
     if not math.isfinite(max_seconds) or max_seconds <= 0.0:
         raise ValueError(f"max_seconds must be finite and > 0.0, got {max_seconds}")
 
-    # Cap exponent to avoid OverflowError on very large attempt counts
-    cap = max_seconds if attempt >= 64 else min(max_seconds, base_seconds * float(2**attempt))
+    try:
+        scaled = math.ldexp(base_seconds, attempt)
+    except OverflowError:
+        scaled = max_seconds
+    cap = min(max_seconds, scaled)
 
     return float(_RNG.uniform(0.0, cap))

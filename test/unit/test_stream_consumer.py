@@ -134,7 +134,7 @@ async def test_stream_consumer_acks_invalid_poison_pill_message() -> None:
     await consumer.drain()
 
     assert handler.handled == []
-    assert redis.acked == [("webhook:delivery:stream", "rag-webhook-delivery-workers", ("9-0",))]
+    assert redis.acked == [("{webhook}:delivery:stream", "rag-webhook-delivery-workers", ("9-0",))]
 
 
 async def test_stream_consumer_bounds_admitted_messages() -> None:
@@ -314,8 +314,8 @@ async def test_stream_consumer_retains_completion_marker_when_four_acks_fail() -
             count: int | None = None,
             block: int | None = None,
         ) -> list[Any]:
-            if streams.get("webhook:delivery:stream") == "0" and self.pending:
-                return [(b"webhook:delivery:stream", list(self.pending))]
+            if streams.get("{webhook}:delivery:stream") == "0" and self.pending:
+                return [(b"{webhook}:delivery:stream", list(self.pending))]
             return []
 
         async def xack(self, name: str, groupname: str, *ids: str) -> int:
@@ -373,10 +373,10 @@ async def test_stream_consumer_advances_pending_cursor_past_inflight_entries() -
             count: int | None = None,
             block: int | None = None,
         ) -> list[Any]:
-            cursor = streams["webhook:delivery:stream"]
+            cursor = streams["{webhook}:delivery:stream"]
             self.cursors.append(cursor)
             if cursor == "0":
-                return [(b"webhook:delivery:stream", [entry])]
+                return [(b"{webhook}:delivery:stream", [entry])]
             return []
 
         async def xack(self, name: str, groupname: str, *ids: str) -> int:
@@ -401,3 +401,98 @@ async def test_stream_consumer_advances_pending_cursor_past_inflight_entries() -
 
     gate.set()
     await consumer.drain()
+
+
+async def test_stream_consumer_autoclaims_stale_pending_and_preserves_recovery_generation() -> None:
+    stale_entry = (b"40-0", {b"task": json.dumps(_sample_task_dict("del-stale")).encode("utf-8")})
+    live_gate = asyncio.Event()
+    fail_first_ack = True
+
+    class _AutoclaimRedis:
+        def __init__(self) -> None:
+            self.autoclaim_calls: list[tuple[str, str, str, int, str, int | None]] = []
+            self.xack_calls: list[str] = []
+            self.pending_read_started = asyncio.Event()
+            self.allow_pending_read_finish = asyncio.Event()
+
+        async def xgroup_create(
+            self,
+            name: str,
+            groupname: str,
+            id: str = "$",  # noqa: A002
+            mkstream: bool = False,
+        ) -> bool:
+            return True
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            cursor = streams["{webhook}:delivery:stream"]
+            if cursor == "0":
+                if not self.pending_read_started.is_set():
+                    self.pending_read_started.set()
+                    await self.allow_pending_read_finish.wait()
+                return []
+            return []
+
+        async def xautoclaim(
+            self,
+            name: str,
+            groupname: str,
+            consumername: str,
+            min_idle_time: int,
+            start_id: str = "0-0",
+            count: int | None = None,
+        ) -> tuple[bytes, list[Any], list[Any]]:
+            self.autoclaim_calls.append(
+                (name, groupname, consumername, min_idle_time, start_id, count)
+            )
+            if start_id == "0-0" and len(self.autoclaim_calls) == 1:
+                return (b"0-0", [stale_entry], [])
+            return (b"0-0", [], [])
+
+        async def xack(self, name: str, groupname: str, *ids: str) -> int:
+            nonlocal fail_first_ack
+            if fail_first_ack:
+                fail_first_ack = False
+                raise RuntimeError("transient ack error")
+            self.xack_calls.extend(ids)
+            return len(ids)
+
+    handler = _RecordingHandler()
+    redis = _AutoclaimRedis()
+    consumer = StreamConsumer(
+        redis_client=redis,
+        handler=handler,
+        pending_idle_ms=45_000,
+        max_concurrent_dispatches=2,
+        block_ms=50,
+    )
+
+    # First run_once claims stale entry via xautoclaim with idle threshold 45_000
+    redis.allow_pending_read_finish.set()
+    tasks = await consumer.run_once()
+    assert len(tasks) == 1
+    await asyncio.gather(*tasks)
+    assert len(handler.handled) == 1
+    assert handler.handled[0].delivery_id == "del-stale"
+    assert redis.autoclaim_calls[0][3] == 45_000
+    # First xack failed, so _recover_pending is True and _recovery_generation incremented
+    assert consumer._recover_pending is True
+
+    # Simulate generation increment during an in-flight empty pending read
+    redis.pending_read_started.clear()
+    redis.allow_pending_read_finish.clear()
+    run_task = asyncio.create_task(consumer.run_once())
+    await redis.pending_read_started.wait()
+    consumer._recovery_generation += 1
+    redis.allow_pending_read_finish.set()
+    await run_task
+    assert consumer._recover_pending is True
+    assert consumer._pending_cursor == "0"
+    live_gate.set()

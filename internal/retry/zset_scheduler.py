@@ -38,7 +38,7 @@ class ZSetRetryScheduler:
         self,
         *,
         redis_client: AsyncRedisZSetClient,
-        zset_key: str = "webhook:retry:zset",
+        zset_key: str = "{webhook}:retry:zset",
         base_seconds: float = 1.0,
         max_seconds: float = 60.0,
         clock: Callable[[], float] = time.time,

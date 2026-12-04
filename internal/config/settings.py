@@ -28,10 +28,10 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_CLUSTER_ADDRS: str | None = None
     REDIS_PASSWORD: str | None = None
-    STREAM_KEY: str = "webhook:delivery:stream"
+    STREAM_KEY: str = "{webhook}:delivery:stream"
     CONSUMER_GROUP: str = "rag-webhook-delivery-workers"
     CONSUMER_NAME: str = Field(default_factory=socket.gethostname)
-    RETRY_ZSET_KEY: str = "webhook:retry:zset"
+    RETRY_ZSET_KEY: str = "{webhook}:retry:zset"
     DLQ_STREAM_KEY: str = "webhook:delivery:dlq"
     AUDIT_STREAM_KEY: str = "webhook:audit:stream"
     STREAM_READ_COUNT: int = Field(default=64, ge=1, le=1000)

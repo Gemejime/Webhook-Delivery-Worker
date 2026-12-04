@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass
 
+import aiodns
 import pytest
 
-from internal.security.dns_resolver import DNSResolutionError, SafeDNSResolver
+from internal.security.dns_resolver import DNSResolutionError, DNSTimeoutError, SafeDNSResolver
 from internal.security.ip_filter import SSRFBlockedError
 
 
@@ -84,3 +85,36 @@ async def test_raises_dns_resolution_error_when_no_records() -> None:
     resolver = SafeDNSResolver(resolver=fake)
     with pytest.raises(DNSResolutionError):
         await resolver.resolve("nxdomain.example.com")
+
+
+async def test_raises_dns_timeout_on_ares_etimeout_and_partial_timeout() -> None:
+    ares_timeout = aiodns.error.DNSError(aiodns.error.ARES_ETIMEOUT, "Timeout while contacting DNS")
+    ares_notfound = aiodns.error.DNSError(aiodns.error.ARES_ENOTFOUND, "Domain name not found")
+
+    fake_ares_timeout = _FakeAiodnsClient(
+        {
+            ("timeout.example.com", "A"): ares_timeout,
+            ("timeout.example.com", "AAAA"): ares_timeout,
+        }
+    )
+    with pytest.raises(DNSTimeoutError):
+        await SafeDNSResolver(resolver=fake_ares_timeout).resolve("timeout.example.com")
+
+    fake_mixed = _FakeAiodnsClient(
+        {
+            ("mixed.example.com", "A"): ares_notfound,
+            ("mixed.example.com", "AAAA"): TimeoutError("timed out"),
+        }
+    )
+    with pytest.raises(DNSTimeoutError):
+        await SafeDNSResolver(resolver=fake_mixed).resolve("mixed.example.com")
+
+    fake_both_negative = _FakeAiodnsClient(
+        {
+            ("missing.example.com", "A"): ares_notfound,
+            ("missing.example.com", "AAAA"): ares_notfound,
+        }
+    )
+    with pytest.raises(DNSResolutionError) as exc_info:
+        await SafeDNSResolver(resolver=fake_both_negative).resolve("missing.example.com")
+    assert not isinstance(exc_info.value, DNSTimeoutError)

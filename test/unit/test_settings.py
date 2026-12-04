@@ -133,6 +133,41 @@ def test_env_file_overrides_settings_and_client_pool(
         get_settings.cache_clear()
 
 
+def test_create_redis_client_cluster_preserves_scheme_and_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import internal.queue.redis_client as rc
+
+    captured: dict[str, Any] = {}
+
+    class _FakeCluster:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(rc, "RedisCluster", _FakeCluster)
+
+    cfg_tls = Settings(
+        REDIS_URL="rediss://acl%2Buser:p%40ss%2F1@redis.internal:6379/0",
+        REDIS_CLUSTER_ADDRS="node-0:6379,node-1:6379",
+        REDIS_PASSWORD=None,
+    )
+    rc.create_redis_client(cfg_tls)
+    assert captured["ssl"] is True
+    assert captured["username"] == "acl+user"
+    assert captured["password"] == "p@ss/1"
+
+    captured.clear()
+    cfg_plain_override = Settings(
+        REDIS_URL="redis://acluser:ignored@redis.internal:6379/0",
+        REDIS_CLUSTER_ADDRS="node-0:6379",
+        REDIS_PASSWORD="literal%40password",
+    )
+    rc.create_redis_client(cfg_plain_override)
+    assert captured["ssl"] is False
+    assert captured["username"] == "acluser"
+    assert captured["password"] == "literal%40password"
+
+
 @pytest.mark.asyncio
 async def test_handler_respects_settings_max_retries() -> None:
     redis = _FakeRedis()

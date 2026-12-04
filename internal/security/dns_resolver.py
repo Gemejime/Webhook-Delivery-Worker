@@ -29,6 +29,14 @@ class DNSTimeoutError(DNSResolutionError):
     """Raised when DNS resolution times out."""
 
 
+def _is_dns_timeout(err: BaseException) -> bool:
+    if isinstance(err, TimeoutError):
+        return True
+    if isinstance(err, aiodns.error.DNSError):
+        return bool(err.args and err.args[0] == aiodns.error.ARES_ETIMEOUT)
+    return False
+
+
 def _extract_ip_literal(hostname: str) -> str | None:
     cleaned = hostname.strip()
     if cleaned.startswith("[") and cleaned.endswith("]"):
@@ -100,7 +108,7 @@ class SafeDNSResolver:
                 raw_ips.extend(res)
 
         if not raw_ips:
-            if errors and all(isinstance(err, TimeoutError) for err in errors):
+            if errors and any(_is_dns_timeout(err) for err in errors):
                 raise DNSTimeoutError(f"DNS resolution timed out for {cleaned}")
             raise DNSResolutionError(f"No A/AAAA records resolved for {cleaned}")
 

@@ -171,7 +171,7 @@ async def test_handler_503_schedules_retry_and_emits_audit() -> None:
 
     assert result.status == "retry_scheduled"
     assert result.http_status == 503
-    assert result.attempt == 2
+    assert result.attempt == 1
     assert len(redis.zadd_calls) == 1
     assert len(redis.xadd_calls) == 1
     assert redis.xadd_calls[0][0] == "webhook:audit:stream"
@@ -370,7 +370,7 @@ async def test_handler_outbox_recovers_audit_without_repeating_post_or_retry() -
     # Recovery retry with same entry_id skips both POST and ZSET reschedule
     recovered = await handler.handle(task, entry_id="99-0")
     assert recovered.status == "retry_scheduled"
-    assert recovered.attempt == 2
+    assert recovered.attempt == 1
     assert pool.calls == 1
     assert len(redis.zadd_calls) == 1
     assert [s for s, _ in redis.xadd_calls] == ["webhook:audit:stream"]

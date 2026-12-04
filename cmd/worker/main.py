@@ -67,7 +67,7 @@ class WorkerState:
     """Mutable operational probe state for ``/ready`` and ``/metrics``."""
 
     redis_client: AsyncRedisOperationalClient
-    retry_zset_key: str = "webhook:retry:zset"
+    retry_zset_key: str = "{webhook}:retry:zset"
     draining: bool = False
 
 
@@ -264,18 +264,19 @@ class WebhookDeliveryHandler:
                         backoff_delay,
                         _retry_at,
                     ) = await self._retry_scheduler.schedule_retry(task)
-                    pending.result = pending.result.model_copy(
-                        update={"attempt": updated_task.attempt}
-                    )
                     pending.backoff_delay = backoff_delay
                     pending.retry_scheduled = True
+                    next_attempt = updated_task.attempt
+                else:
+                    next_attempt = task.attempt + 1
                 await self._dlq_publisher.publish_audit(pending.result)
                 logger.info(
                     "webhook_retry_scheduled",
                     delivery_id=task.delivery_id,
                     tenant_id=task.tenant_id,
                     trace_id=task.trace_id,
-                    attempt=pending.result.attempt,
+                    attempt=task.attempt,
+                    next_attempt=next_attempt,
                     http_status=pending.result.http_status,
                     failure_reason=pending.result.failure_reason,
                     backoff_delay_seconds=round(pending.backoff_delay, 3),

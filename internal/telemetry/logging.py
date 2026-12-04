@@ -30,6 +30,7 @@ _AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
 _AUTH_HEADER_RE = re.compile(
     r"(?i)\b(?P<prefix>Authorization\s*[:=]\s*)"
     r"(?:(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*(?P=quote)"
+    r"|Digest\b(?:[^\r\n,]|,(?!\s*[A-Za-z0-9-]+\s*:))*"
     r"|[^\s,;\"'\r\n\})\]]+(?:[ \t]+[^\s,;\"'\r\n\})\]]+)*)"
 )
 _TRACEBACK_FILE_RE = re.compile(r'File "([^"]+)"')

@@ -58,7 +58,7 @@ def test_classify_retryable_statuses(status_code: int, expected_reason: str) -> 
     [
         (SSRFBlockedError("private ip", reason="private_cidr"), "dlq_fatal", "ssrf_blocked", None),
         (DNSTimeoutError("timed out"), "retry_scheduled", "dns_timeout", None),
-        (DNSResolutionError("no records"), "dlq_fatal", "ssrf_blocked", None),
+        (DNSResolutionError("no records"), "dlq_fatal", "dns_resolution_failed", None),
         (
             ResponseBombError(status_code=200, bytes_read=65537, max_bytes=65536),
             "dlq_fatal",

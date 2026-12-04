@@ -59,7 +59,7 @@ def test_helm_chart_and_values_invariants() -> None:
     assert keda["minReplicaCount"] == 3
     assert keda["maxReplicaCount"] == 24
     assert keda["lagCount"] == "100"
-    assert keda["stream"] == "webhook:delivery:stream"
+    assert keda["stream"] == "{webhook}:delivery:stream"
     assert keda["consumerGroup"] == "rag-webhook-delivery-workers"
 
     assert values["rollout"]["enabled"] is False

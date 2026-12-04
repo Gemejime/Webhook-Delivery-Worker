@@ -21,6 +21,9 @@ def test_backoff_respects_max_seconds_cap_and_large_attempts() -> None:
         delay = compute_backoff_delay(attempt, base_seconds=1.0, max_seconds=60.0)
         assert 0.0 <= delay <= 60.0
 
+    small_base_delay = compute_backoff_delay(64, base_seconds=1e-30, max_seconds=60.0)
+    assert 0.0 <= small_base_delay < 1e-9
+
 
 @pytest.mark.parametrize(
     ("attempt", "base", "maximum"),

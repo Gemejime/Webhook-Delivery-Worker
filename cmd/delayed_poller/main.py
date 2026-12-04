@@ -24,8 +24,8 @@ local items = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 
 if #items > 0 then
     for _, item in ipairs(items) do
         redis.call('XADD', KEYS[2], '*', 'task', item)
+        redis.call('ZREM', KEYS[1], item)
     end
-    redis.call('ZREM', KEYS[1], unpack(items))
 end
 return #items
 """
@@ -51,8 +51,8 @@ class DelayedRetryPoller:
         self,
         *,
         redis_client: AsyncRedisPollerClient,
-        zset_key: str = "webhook:retry:zset",
-        stream_key: str = "webhook:delivery:stream",
+        zset_key: str = "{webhook}:retry:zset",
+        stream_key: str = "{webhook}:delivery:stream",
         batch_size: int = 100,
         poll_interval_seconds: float = 0.5,
         clock: Callable[[], float] = time.time,

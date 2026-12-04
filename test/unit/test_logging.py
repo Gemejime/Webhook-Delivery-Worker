@@ -76,3 +76,10 @@ def test_sanitize_string_redacts_complete_authorization_header_across_schemes() 
         _sanitize_string('Authorization="Digest token123 realm456"; X-Ok=1')
         == 'Authorization="[REDACTED]"; X-Ok=1'
     )
+    assert (
+        _sanitize_string(
+            'Authorization: Digest username="Mufasa", realm="testrealm@host.com", '
+            'nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", Host: api'
+        )
+        == "Authorization: [REDACTED], Host: api"
+    )

@@ -93,7 +93,7 @@ def classify_exception(exc: BaseException) -> ClassificationResult:
         return ClassificationResult(status="retry_scheduled", failure_reason="dns_timeout")
 
     if isinstance(exc, DNSResolutionError):
-        return ClassificationResult(status="dlq_fatal", failure_reason="ssrf_blocked")
+        return ClassificationResult(status="dlq_fatal", failure_reason="dns_resolution_failed")
 
     if isinstance(exc, httpx.TimeoutException):
         return ClassificationResult(status="retry_scheduled", failure_reason="network_timeout")

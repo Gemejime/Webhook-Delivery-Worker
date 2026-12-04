@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from redis.asyncio import Redis
 from redis.asyncio.cluster import ClusterNode, RedisCluster
@@ -33,12 +33,19 @@ def create_redis_client(cfg: Settings) -> Redis | RedisCluster:
     """Build an async Redis client, using RedisCluster when REDIS_CLUSTER_ADDRS is set."""
     if cfg.REDIS_CLUSTER_ADDRS:
         nodes = _parse_cluster_nodes(cfg.REDIS_CLUSTER_ADDRS)
+        parsed_url = urlparse(cfg.REDIS_URL) if cfg.REDIS_URL else None
+        username = (
+            unquote(parsed_url.username) if parsed_url and parsed_url.username is not None else None
+        )
         password = cfg.REDIS_PASSWORD
-        if not password and cfg.REDIS_URL:
-            password = urlparse(cfg.REDIS_URL).password
+        if password is None and parsed_url and parsed_url.password is not None:
+            password = unquote(parsed_url.password)
+        use_ssl = bool(parsed_url and parsed_url.scheme.lower() == "rediss")
         return RedisCluster(
             startup_nodes=nodes,
+            username=username,
             password=password,
+            ssl=use_ssl,
             decode_responses=False,
         )
     return Redis.from_url(cfg.REDIS_URL, decode_responses=False)
