@@ -20,6 +20,16 @@ spec:
   minReplicaCount: {{ .Values.keda.minReplicaCount }}
   maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
   triggers:
+    {{- if .Values.keda.redisCluster.enabled }}
+    - type: redis-cluster-streams
+      metadata:
+        addresses: {{ .Values.keda.redisCluster.addresses | quote }}
+        stream: {{ .Values.keda.stream | quote }}
+        consumerGroup: {{ .Values.keda.consumerGroup | quote }}
+        lagCount: {{ .Values.keda.lagCount | quote }}
+      authenticationRef:
+        name: {{ include "rag-webhook-delivery-worker.fullname" . }}-redis-auth
+    {{- else }}
     - type: redis-streams
       metadata:
         address: "{{ .Values.redis.host }}:{{ .Values.redis.port }}"
@@ -28,4 +38,5 @@ spec:
         lagCount: {{ .Values.keda.lagCount | quote }}
       authenticationRef:
         name: {{ include "rag-webhook-delivery-worker.fullname" . }}-redis-auth
+    {{- end }}
 {{- end }}

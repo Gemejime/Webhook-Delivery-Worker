@@ -80,8 +80,8 @@ Every outbound HTTP `POST` dispatched by `rag-webhook-delivery-worker` enforces:
 
 | Key | Data Structure | Producer / Consumer | Purpose & Invariants |
 | :--- | :--- | :--- | :--- |
-| `webhook:delivery:stream` | Redis Stream | `rag-notification-dispatch-daemon` & `delayed_poller` $\rightarrow$ `rag-webhook-delivery-worker` | Primary delivery queue (Consumer Group: `rag-webhook-delivery-workers`). Workers `XACK` immediately on `2xx`, ZSET reschedule, or DLQ routing to prevent PEL bloat. |
-| `webhook:retry:zset` | Redis Sorted Set | `rag-webhook-delivery-worker` $\rightarrow$ `delayed_poller` | Delayed retry queue. Member is serialized `DeliveryTask`; score is `epoch_now + backoff_delay` (exponential backoff with full jitter). Polled atomically via Lua `ZRANGEBYSCORE` (`-inf..epoch_now`) + `ZREM` for FIFO fairness without duplicate re-enqueues. |
+| `{webhook}:delivery:stream` | Redis Stream | `rag-notification-dispatch-daemon` & `delayed_poller` $\rightarrow$ `rag-webhook-delivery-worker` | Primary delivery queue (Consumer Group: `rag-webhook-delivery-workers`). Workers `XACK` immediately on `2xx`, ZSET reschedule, or DLQ routing to prevent PEL bloat. Shares the `{webhook}` hash tag with `{webhook}:retry:zset` for Redis Cluster single-slot Lua scripts. |
+| `{webhook}:retry:zset` | Redis Sorted Set | `rag-webhook-delivery-worker` $\rightarrow$ `delayed_poller` | Delayed retry queue. Member is serialized `DeliveryTask`; score is `epoch_now + backoff_delay` (exponential backoff with full jitter). Polled atomically via Lua `ZRANGEBYSCORE` (`-inf..epoch_now`) + `ZREM` for FIFO fairness without duplicate re-enqueues. Shares the `{webhook}` hash tag with `{webhook}:delivery:stream`. |
 | `webhook:delivery:dlq` | Redis Stream | `rag-webhook-delivery-worker` | Dead-Letter Queue for `3xx`, fatal `4xx`, SSRF rejections, response bombs, and tasks exhausting `max_retries = 5`. |
 | `webhook:audit:stream` | Redis Stream | `rag-webhook-delivery-worker` $\rightarrow$ `rag-telemetry-audit-daemon` | Terminal delivery and failure audit receipts (`DeliveryResult`). |
 

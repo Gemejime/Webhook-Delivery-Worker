@@ -15,7 +15,9 @@ spec:
         releaseName: rag-webhook-delivery-worker-redis
         valueFiles:
           - $values/deployments/helm/redis-cluster/values.yaml
-    - repoURL: https://github.com/rag-platform/rag-webhook-delivery-worker.git
+    # Source of truth: this repository owns deployments/helm/redis-cluster/values.yaml.
+    # Ensure the PR adding that file is merged to main before ArgoCD syncs.
+    - repoURL: https://github.com/Gemejime/Webhook-Delivery-Worker.git
       targetRevision: main
       ref: values
   destination:

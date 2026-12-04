@@ -1,10 +1,8 @@
 # Bitnami Redis 7.2 Cluster Helm values for rag-webhook-delivery-worker
 # Chart: bitnami/redis-cluster (v11.x)
 
-global:
-  redis:
-    existingSecret: "rag-webhook-redis-credentials"
-    existingSecretPasswordKey: "redis-password"
+existingSecret: "rag-webhook-redis-credentials"
+existingSecretPasswordKey: "redis-password"
 
 image:
   registry: docker.io

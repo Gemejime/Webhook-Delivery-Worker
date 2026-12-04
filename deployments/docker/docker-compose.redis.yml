@@ -3,7 +3,7 @@ services:
     image: bitnami/redis:7.2-debian-12
     container_name: rag-webhook-delivery-worker-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD:-localdevpassword}"
       REDIS_AOF_ENABLED: "yes"

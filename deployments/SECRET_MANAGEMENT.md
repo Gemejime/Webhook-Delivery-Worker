@@ -94,13 +94,28 @@ kubectl create secret generic rag-webhook-signing-secrets \
 
 ## 5. Secret Rotation & Security Invariants
 
-- **Rotating Redis or Signing Secrets**:
-  1. Update the secret value in GitHub Environment Secrets and re-run the `CD - Deploy rag-webhook-delivery-worker` workflow (or apply the updated `Secret` via `kubectl`).
-  2. Trigger a rolling restart so pods pick up the updated `REDIS_URL` environment variable:
-     ```bash
-     kubectl rollout restart deployment/rag-webhook-delivery-worker -n rag-webhook-delivery
-     kubectl rollout restart deployment/rag-webhook-delivery-worker-delayed-poller -n rag-webhook-delivery
-     ```
-     *(Mounted volume secrets update automatically after kubelet sync, though restarting pods ensures immediate reload of in-memory caches.)*
+- **Rotating Redis Credentials (`REDIS_URL` & `REDIS_PASSWORD`)**:
+  1. **Add new credential on Redis (dual-valid window)**: Update Redis ACLs / auth configuration so Redis accepts **both** the old and new credentials simultaneously. Keep the old credential valid until all worker pods, `delayed-poller` pods, and KEDA have switched.
+  2. **Update GitHub Environment Secrets & Deploy**: Update `REDIS_URL` and `REDIS_PASSWORD` in GitHub Environment Secrets and re-run `CD - Deploy rag-webhook-delivery-worker` (or apply a new versioned `Secret` via `kubectl` and pass `redis.auth.existingSecret=<versioned-name>` to Helm, retaining the previous `Secret` for rollback).
+  3. **Restart Workloads**: Trigger a rolling restart so pods pick up the updated `REDIS_URL` and `REDIS_PASSWORD` environment variables:
+     - When `rollout.enabled=false` (standard `Deployment`):
+       ```bash
+       kubectl rollout restart deployment/rag-webhook-delivery-worker -n rag-webhook-delivery
+       ```
+     - When `rollout.enabled=true` (Argo `Rollout`):
+       ```bash
+       kubectl argo rollouts restart rag-webhook-delivery-worker -n rag-webhook-delivery
+       ```
+     - Delayed Poller (`Deployment`):
+       ```bash
+       kubectl rollout restart deployment/rag-webhook-delivery-worker-delayed-poller -n rag-webhook-delivery
+       ```
+  4. **Validate Authentication Before Finalizing**: Verify `/ready` returns `200`, check worker and `delayed-poller` structured JSON logs for Redis connection errors, and confirm KEDA `ScaledObject` (`kubectl get scaledobject -n rag-webhook-delivery`) is polling without auth failures. Only after validation succeeds, revoke the old credential on Redis.
+  5. **Rollback Sequence (if validation fails)**:
+     - Roll back the Helm release (`helm rollback rag-webhook-delivery-worker -n rag-webhook-delivery`) so pods and KEDA revert to the retained previous `Secret`, or restore the prior `REDIS_URL` / `REDIS_PASSWORD` in GitHub Environment Secrets and re-run `CD - Deploy rag-webhook-delivery-worker`.
+     - Restart the worker (`Deployment` or `Rollout`) and `delayed-poller` using the commands above, and confirm `/ready` returns `200` before investigating.
+- **Rotating Signing Secrets**:
+  1. Update `SIGNING_SECRETS_JSON` in GitHub Environment Secrets and re-run `CD - Deploy rag-webhook-delivery-worker` (or apply the updated `Secret` via `kubectl`).
+  2. Restart the worker (`Deployment` or `Rollout`) and `delayed-poller` as shown above so in-memory `FileSecretResolver` caches reload immediately. *(Mounted volume secrets also update after kubelet sync, though restarting pods ensures immediate reload of in-memory caches.)*
 - **ConfigMap Changes**: Updating non-sensitive values via `.env.prod` + `--sync` automatically changes the `checksum/config` pod template annotation in `deployment.yaml` and `rollout.yaml`, triggering a rolling restart on the next Helm upgrade.
 - **Secured Logging**: Never log `REDIS_URL` credentials, `signing_secret` values, or `Authorization` headers. Application logs must remain structured JSON with correlation IDs only.

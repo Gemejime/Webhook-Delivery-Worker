@@ -48,12 +48,12 @@ Write-Host "Verifying Redis Cluster slot health..."
 $clusterInfo = kubectl exec -n $Namespace "$ReleaseName-0" -- sh -c 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli cluster info'
 Write-Host $clusterInfo
 
-if ($clusterInfo -notmatch "cluster_state:ok") {
+if (-not ($clusterInfo -match "cluster_state:ok")) {
     Write-Error "Redis Cluster is not in 'cluster_state:ok'."
     exit 1
 }
 
-if ($clusterInfo -notmatch "cluster_slots_assigned:16384") {
+if (-not ($clusterInfo -match "cluster_slots_assigned:16384")) {
     Write-Error "Expected 16384 assigned cluster slots."
     exit 1
 }

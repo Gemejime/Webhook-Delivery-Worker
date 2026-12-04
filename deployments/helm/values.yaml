@@ -54,9 +54,9 @@ egressDmz:
 redis:
   host: rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local
   port: 6379
-  stream: webhook:delivery:stream
+  stream: "{webhook}:delivery:stream"
   consumerGroup: rag-webhook-delivery-workers
-  retryZsetKey: webhook:retry:zset
+  retryZsetKey: "{webhook}:retry:zset"
   dlqStreamKey: webhook:delivery:dlq
   auditStreamKey: webhook:audit:stream
   # Credentials must always come from a Kubernetes Secret (never inline).
@@ -72,8 +72,11 @@ keda:
   pollingInterval: 10
   cooldownPeriod: 60
   lagCount: "100"
-  stream: webhook:delivery:stream
+  stream: "{webhook}:delivery:stream"
   consumerGroup: rag-webhook-delivery-workers
+  redisCluster:
+    enabled: true
+    addresses: "rag-webhook-delivery-worker-redis-0.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-1.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-2.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379"
 
 signingSecrets:
   existingSecret: ""
@@ -147,7 +150,6 @@ networkPolicy:
 env:
   SERVICE_NAME: "rag-webhook-delivery-worker"
   LOG_LEVEL: "INFO"
-  REDIS_URL: "redis://localhost:6379/0"
   REDIS_CLUSTER_ADDRS: "rag-webhook-delivery-worker-redis-0.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-1.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379,rag-webhook-delivery-worker-redis-2.rag-webhook-delivery-worker-redis-headless.egress-dmz.svc.cluster.local:6379"
   CONSUMER_GROUP: "rag-webhook-delivery-workers"
   STREAM_READ_COUNT: "64"
