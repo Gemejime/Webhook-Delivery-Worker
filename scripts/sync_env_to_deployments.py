@@ -103,8 +103,7 @@ def compute_drift(expected: dict[str, object], actual: dict[str, object]) -> lis
         elif actual[key] != exp_val:
             act_repr = "[REDACTED]" if is_sensitive_key(key) else repr(actual[key])
             diffs.append(
-                f"  ~ value mismatch for {key}: "
-                f"values.yaml={act_repr} vs .env.prod={exp_repr}"
+                f"  ~ value mismatch for {key}: values.yaml={act_repr} vs .env.prod={exp_repr}"
             )
     for key in actual:
         if key not in expected:
