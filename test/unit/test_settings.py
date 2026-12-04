@@ -168,6 +168,22 @@ def test_create_redis_client_cluster_preserves_scheme_and_credentials(
     assert captured["password"] == "literal%40password"
 
 
+def test_sync_env_handles_eof_without_newline_and_redacts_sensitive_drift() -> None:
+    from scripts.sync_env_to_deployments import compute_drift, update_values_yaml
+
+    raw_no_newline = 'replicaCount: 3\nenv:\n  LOG_LEVEL: "INFO"'
+    updated = update_values_yaml(raw_no_newline, {"LOG_LEVEL": "DEBUG"})
+    assert updated == 'replicaCount: 3\nenv:\n  LOG_LEVEL: "DEBUG"\n'
+
+    diffs = compute_drift(
+        {"LOG_LEVEL": "INFO"},
+        {"LOG_LEVEL": "INFO", "REDIS_URL": "redis://:super-secret@host:6379/0"},
+    )
+    assert len(diffs) == 1
+    assert "super-secret" not in diffs[0]
+    assert "[REDACTED]" in diffs[0]
+
+
 @pytest.mark.asyncio
 async def test_handler_respects_settings_max_retries() -> None:
     redis = _FakeRedis()

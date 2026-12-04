@@ -97,16 +97,19 @@ def compute_drift(expected: dict[str, object], actual: dict[str, object]) -> lis
     """Return human-readable drift descriptions between expected and actual env maps."""
     diffs: list[str] = []
     for key, exp_val in expected.items():
+        exp_repr = "[REDACTED]" if is_sensitive_key(key) else repr(exp_val)
         if key not in actual:
-            diffs.append(f"  + missing in values.yaml: {key}={exp_val!r}")
+            diffs.append(f"  + missing in values.yaml: {key}={exp_repr}")
         elif actual[key] != exp_val:
+            act_repr = "[REDACTED]" if is_sensitive_key(key) else repr(actual[key])
             diffs.append(
                 f"  ~ value mismatch for {key}: "
-                f"values.yaml={actual[key]!r} vs .env.prod={exp_val!r}"
+                f"values.yaml={act_repr} vs .env.prod={exp_repr}"
             )
     for key in actual:
         if key not in expected:
-            diffs.append(f"  - extra key in values.yaml: {key}={actual[key]!r}")
+            act_repr = "[REDACTED]" if is_sensitive_key(key) else repr(actual[key])
+            diffs.append(f"  - extra key in values.yaml: {key}={act_repr}")
     return diffs
 
 
@@ -125,7 +128,7 @@ def update_values_yaml(values_text: str, expected_env: dict[str, object]) -> str
     """Replace or append only the top-level `env:` block in values.yaml, preserving all else."""
     new_env_block = render_env_block(expected_env)
     # Match top-level `env:` block up to the next top-level key or end of file.
-    pattern = re.compile(r"(?ms)^env:[ \t]*(?:#[^\n]*)?\n(?:(?:[ \t]+[^\n]*|[ \t]*)\n)*")
+    pattern = re.compile(r"(?ms)^env:[ \t]*(?:#[^\n]*)?(?:\n(?:[ \t]+[^\n]*|[ \t]*))*(?:\n|\Z)")
     if pattern.search(values_text):
         updated = pattern.sub(lambda _match: new_env_block, values_text, count=1)
     else:

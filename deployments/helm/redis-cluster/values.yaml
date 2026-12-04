@@ -1,6 +1,8 @@
 # Bitnami Redis 7.2 Cluster Helm values for rag-webhook-delivery-worker
 # Chart: bitnami/redis-cluster (v11.x)
 
+fullnameOverride: "rag-webhook-delivery-worker-redis"
+
 existingSecret: "rag-webhook-redis-credentials"
 existingSecretPasswordKey: "redis-password"
 

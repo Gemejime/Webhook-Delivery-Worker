@@ -496,3 +496,85 @@ async def test_stream_consumer_autoclaims_stale_pending_and_preserves_recovery_g
     assert consumer._recover_pending is True
     assert consumer._pending_cursor == "0"
     live_gate.set()
+
+
+async def test_stream_consumer_autoclaim_preserves_cursor_on_empty_batch_and_reschedules() -> None:
+    stale_entry = (b"50-0", {b"task": json.dumps(_sample_task_dict("del-50")).encode("utf-8")})
+
+    class _PagedAutoclaimRedis:
+        def __init__(self) -> None:
+            self.start_ids: list[str] = []
+            self.call_count = 0
+
+        async def xgroup_create(
+            self,
+            name: str,
+            groupname: str,
+            id: str = "$",  # noqa: A002
+            mkstream: bool = False,
+        ) -> bool:
+            return True
+
+        async def xreadgroup(
+            self,
+            groupname: str,
+            consumername: str,
+            streams: dict[str, str],
+            count: int | None = None,
+            block: int | None = None,
+        ) -> list[Any]:
+            return []
+
+        async def xautoclaim(
+            self,
+            name: str,
+            groupname: str,
+            consumername: str,
+            min_idle_time: int,
+            start_id: str = "0-0",
+            count: int | None = None,
+        ) -> tuple[bytes, list[Any], list[Any]]:
+            self.call_count += 1
+            self.start_ids.append(start_id)
+            if self.call_count == 1:
+                # Empty batch but non-zero next_cursor: must preserve next_cursor
+                return (b"45-0", [], [])
+            if self.call_count == 2:
+                return (b"0-0", [stale_entry], [])
+            return (b"0-0", [], [])
+
+        async def xack(self, name: str, groupname: str, *ids: str) -> int:
+            return len(ids)
+
+    handler = _RecordingHandler()
+    redis = _PagedAutoclaimRedis()
+    consumer = StreamConsumer(
+        redis_client=redis,
+        handler=handler,
+        pending_idle_ms=10,
+        autoclaim_interval_seconds=0.05,
+        max_concurrent_dispatches=2,
+        block_ms=10,
+    )
+
+    # First pass gets empty batch with cursor 45-0, continues to > without resetting cursor
+    tasks1 = await consumer.run_once()
+    assert tasks1 == []
+    assert consumer._autoclaim_cursor == "45-0"
+
+    # Second pass resumes at 45-0, claims stale_entry, and finishes scan ("0-0")
+    tasks2 = await consumer.run_once()
+    assert len(tasks2) == 1
+    await asyncio.gather(*tasks2)
+    assert redis.start_ids == ["0-0", "45-0"]
+    assert consumer._autoclaim_cursor == "0-0"
+
+    # Immediate third pass skips xautoclaim until interval elapses
+    tasks3 = await consumer.run_once()
+    assert tasks3 == []
+    assert redis.call_count == 2
+
+    # After interval elapses, periodic xautoclaim runs again
+    await asyncio.sleep(0.06)
+    await consumer.run_once()
+    assert redis.call_count == 3

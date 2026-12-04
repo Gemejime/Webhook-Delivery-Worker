@@ -98,9 +98,13 @@ jobs:
           for ref, val in raw.items():
               if not isinstance(ref, str) or not isinstance(val, str):
                   raise SystemExit("SIGNING_SECRETS_JSON entries must be string key/value pairs")
-              if "/" in ref or "\\" in ref or ref in (".", ".."):
+              if not ref or ref.startswith(".") or "/" in ref or "\\" in ref:
                   raise SystemExit(f"Invalid signing secret reference name: {ref!r}")
-              (out_dir / ref).write_text(val, encoding="utf-8")
+              if val.endswith(("\r", "\n")):
+                  raise SystemExit(
+                      f"Signing secret for {ref!r} must not have trailing CR/LF characters"
+                  )
+              (out_dir / ref).write_bytes(val.encode("utf-8"))
           PY
             kubectl create secret generic "$SIGNING_SECRET_NAME" \
               --namespace "$KUBE_NAMESPACE" \

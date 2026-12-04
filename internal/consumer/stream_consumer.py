@@ -88,6 +88,7 @@ class StreamConsumer:
         max_pending_recoveries: int = 3,
         ack_exhausted_backoff_seconds: float = 0.05,
         pending_idle_ms: int = 60_000,
+        autoclaim_interval_seconds: float | None = None,
     ) -> None:
         if read_count < 1:
             raise ValueError("read_count must be >= 1")
@@ -97,6 +98,8 @@ class StreamConsumer:
             raise ValueError("max_pending_recoveries must be >= 0")
         if pending_idle_ms < 0:
             raise ValueError("pending_idle_ms must be >= 0")
+        if autoclaim_interval_seconds is not None and autoclaim_interval_seconds < 0:
+            raise ValueError("autoclaim_interval_seconds must be >= 0")
 
         self._redis = redis_client
         self._handler = handler
@@ -113,6 +116,11 @@ class StreamConsumer:
         self._max_pending_recoveries = max_pending_recoveries
         self._ack_exhausted_backoff_seconds = ack_exhausted_backoff_seconds
         self._pending_idle_ms = pending_idle_ms
+        self._autoclaim_interval_seconds = (
+            autoclaim_interval_seconds
+            if autoclaim_interval_seconds is not None
+            else (max(pending_idle_ms / 1000.0, 1.0) if pending_idle_ms > 0 else 0.0)
+        )
         self._concurrency_sem = asyncio.Semaphore(max_concurrent_dispatches)
         self._inflight_tasks: set[asyncio.Task[None]] = set()
         self._inflight_ids: set[str] = set()
@@ -121,6 +129,7 @@ class StreamConsumer:
         self._recover_pending = True
         self._pending_cursor: str = "0"
         self._autoclaim_cursor: str = "0-0"
+        self._next_autoclaim_at: float = 0.0
         self._recovery_generation: int = 0
 
     async def ensure_consumer_group(self) -> None:
@@ -302,39 +311,42 @@ class StreamConsumer:
                     for raw_id, raw_fields in entries
                 ]
                 if not pending_entries:
-                    claimed_entries: list[Any] = []
-                    xautoclaim_fn = getattr(self._redis, "xautoclaim", None)
-                    if callable(xautoclaim_fn):
-                        claim_result = await xautoclaim_fn(
-                            self._stream_key,
-                            self._consumer_group,
-                            self._consumer_name,
-                            min_idle_time=self._pending_idle_ms,
-                            start_id=self._autoclaim_cursor,
-                            count=reserved,
-                        )
-                        next_cursor_raw = claim_result[0]
-                        claimed_entries = list(claim_result[1] or [])
-                        next_cursor = (
-                            next_cursor_raw.decode("utf-8")
-                            if isinstance(next_cursor_raw, bytes)
-                            else str(next_cursor_raw)
-                        )
-                        if claimed_entries:
-                            self._autoclaim_cursor = next_cursor
-                            response = [(self._stream_key, claimed_entries)]
-                        else:
-                            self._autoclaim_cursor = "0-0"
-
-                    if not claimed_entries:
-                        self._pending_cursor = "0"
-                        if self._recovery_generation == recovery_gen:
-                            self._recover_pending = False
-                        response = []
+                    self._pending_cursor = "0"
+                    if self._recovery_generation == recovery_gen:
+                        self._recover_pending = False
+                    response = []
                 else:
-                    self._pending_cursor = pending_entries[-1][0]
+                    if self._recovery_generation == recovery_gen:
+                        self._pending_cursor = pending_entries[-1][0]
                     if all(msg_id in self._inflight_ids for msg_id, _ in pending_entries):
                         response = []
+
+            if not response:
+                xautoclaim_fn = getattr(self._redis, "xautoclaim", None)
+                now = time.monotonic()
+                if callable(xautoclaim_fn) and (
+                    self._autoclaim_cursor != "0-0" or now >= self._next_autoclaim_at
+                ):
+                    claim_result = await xautoclaim_fn(
+                        self._stream_key,
+                        self._consumer_group,
+                        self._consumer_name,
+                        min_idle_time=self._pending_idle_ms,
+                        start_id=self._autoclaim_cursor,
+                        count=reserved,
+                    )
+                    next_cursor_raw = claim_result[0]
+                    claimed_entries = list(claim_result[1] or [])
+                    next_cursor = (
+                        next_cursor_raw.decode("utf-8")
+                        if isinstance(next_cursor_raw, bytes)
+                        else str(next_cursor_raw)
+                    )
+                    self._autoclaim_cursor = next_cursor
+                    if next_cursor == "0-0":
+                        self._next_autoclaim_at = now + self._autoclaim_interval_seconds
+                    if claimed_entries:
+                        response = [(self._stream_key, claimed_entries)]
 
             if not response:
                 response = await self._redis.xreadgroup(
